@@ -15,6 +15,8 @@ import java.time.Duration;
 import java.util.UUID;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -166,6 +168,54 @@ class PaymentOrderingTest {
                     .contains("/version").contains("minimum");
         }
         assertThat(status(order)).isEqualTo(OrderStatus.PLACED);
+    }
+
+    /** Two payments went through for one order, in either order of arrival: the customer may have paid twice. */
+    @ParameterizedTest
+    @CsvSource({"1, 2", "2, 1", ","})
+    void tc335_aSecondSuccessfulPaymentIsFlagged(Integer firstVersion, Integer secondVersion) {
+        Order order = newOrder();
+        sendPayment(order.id(), "SUCCEEDED", firstVersion);
+        awaitStatus(order, OrderStatus.PAID);
+        double before = outcomeCount("conflict");
+
+        UUID second = sendPayment(order.id(), "SUCCEEDED", secondVersion);
+
+        awaitOutcome("conflict", before);
+        assertThat(status(order)).isEqualTo(OrderStatus.PAID);
+        assertThat(conflictsOf(order)).isEqualTo(1);
+        var conflict = jdbc.sql("SELECT * FROM payment_conflicts WHERE event_id = ?").param(second).query().singleRow();
+        assertThat(conflict.get("order_status")).isEqualTo("PAID");
+        assertThat(conflict.get("payment_result")).isEqualTo("SUCCEEDED");
+    }
+
+    /** The same payment reported again under a new event id has the same version: not a second charge. */
+    @Test
+    void tc336_theSamePaymentReportedAgainIsIgnored() {
+        Order order = newOrder();
+        sendPayment(order.id(), "SUCCEEDED", 1);
+        awaitStatus(order, OrderStatus.PAID);
+        double before = outcomeCount("ignored");
+
+        sendPayment(order.id(), "SUCCEEDED", 1);
+
+        awaitOutcome("ignored", before);
+        assertThat(conflictsOf(order)).isZero();
+    }
+
+    /** The success came first but arrives last. It is out of date, but the customer was charged all the same. */
+    @Test
+    void tc337_anOlderSuccessForACancelledOrderIsFlagged() {
+        Order order = newOrder();
+        sendPayment(order.id(), "FAILED", 2);
+        awaitStatus(order, OrderStatus.CANCELLED);
+        double before = outcomeCount("conflict");
+
+        sendPayment(order.id(), "SUCCEEDED", 1);
+
+        awaitOutcome("conflict", before);
+        assertThat(status(order)).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(conflictsOf(order)).isEqualTo(1);
     }
 
     /** Places an order for a new customer through the service. */

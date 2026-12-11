@@ -19,19 +19,27 @@ class PaymentDecisionTest {
         // the order waits for its payment: the first event decides, with or without a version
         "PLACED,    , SUCCEEDED,  , APPLY",
         "PLACED,    , FAILED,    2, APPLY",
-        // the event agrees with the order
+        // the same payment reported again, or another failure for a cancelled order
         "PAID,     1, SUCCEEDED, 1, IGNORE",
-        "PAID,     1, SUCCEEDED, 2, IGNORE",
         "CANCELLED, , FAILED,     , IGNORE",
-        // an older event arrives late: out of date, whatever it says
+        "CANCELLED,1, FAILED,    2, IGNORE",
+        // an older failure arrives late: out of date
         "PAID,     2, FAILED,    1, STALE",
-        "PAID,     2, SUCCEEDED, 1, STALE",
-        "CANCELLED,2, SUCCEEDED, 1, STALE",
+        "CANCELLED,2, FAILED,    1, STALE",
+        // two successful payments: the customer may have paid twice, whichever of them arrives first
+        "PAID,     1, SUCCEEDED, 2, CONFLICT",
+        "PAID,     2, SUCCEEDED, 1, CONFLICT",
+        "PAID,      , SUCCEEDED,  , CONFLICT",
+        "PAID,     1, SUCCEEDED,  , CONFLICT",
+        "PAID,      , SUCCEEDED, 1, CONFLICT",
+        // an older success arrives late: the customer was charged, but the order is cancelled
+        "CANCELLED,2, SUCCEEDED, 1, CONFLICT",
         // a newer event contradicts the order
         "CANCELLED,1, SUCCEEDED, 2, CONFLICT",
         "PAID,     1, FAILED,    2, CONFLICT",
         // one version, two results: the producer contradicts itself
         "PAID,     1, FAILED,    1, CONFLICT",
+        "CANCELLED,1, SUCCEEDED, 1, CONFLICT",
         // a version is missing: which result is newer is unknown
         "CANCELLED, , SUCCEEDED, 1, CONFLICT",
         "CANCELLED,1, SUCCEEDED,  , CONFLICT",

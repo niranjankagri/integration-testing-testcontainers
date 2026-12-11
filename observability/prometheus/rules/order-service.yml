@@ -49,8 +49,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: A payment result contradicts its order
-          description: For example a customer was charged for a cancelled order. See docs/payment-conflicts.md.
+          summary: A payment needs a person to look at it
+          description: For example a customer was charged twice, or for a cancelled order. See docs/payment-conflicts.md.
 
       - alert: PaymentOverdue
         expr: max(orders_payment_overdue) > 0
