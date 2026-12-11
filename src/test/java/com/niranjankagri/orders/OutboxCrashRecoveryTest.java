@@ -46,7 +46,7 @@ class OutboxCrashRecoveryTest {
     static final PostgreSQLContainer postgres = new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"));
 
     @Container
-    static final KafkaContainer kafka = new KafkaContainer(DockerImageName.parse("apache/kafka-native:4.1.1"));
+    static final KafkaContainer kafka = TestcontainersConfiguration.newKafka();
 
     @Test
     void tc311_aRestartedInstanceRepublishesAnEventWhoseRelayCrashedAfterTheKafkaAcknowledgement() {
