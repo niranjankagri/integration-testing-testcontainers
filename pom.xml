@@ -25,6 +25,7 @@
 
     <properties>
         <java.version>21</java.version>
+        <json-schema-validator.version>3.0.9</json-schema-validator.version>
         <!-- Which JUnit tags the tests run with; the performance profile changes them. -->
         <test.groups></test.groups>
         <test.excludedGroups>performance</test.excludedGroups>
@@ -64,6 +65,12 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-kafka</artifactId>
+        </dependency>
+        <!-- Checks incoming events against the JSON Schemas in src/main/resources/schemas. -->
+        <dependency>
+            <groupId>com.networknt</groupId>
+            <artifactId>json-schema-validator</artifactId>
+            <version>${json-schema-validator.version}</version>
         </dependency>
         <!-- Expose a small, explicit set of runtime health and Prometheus metrics endpoints. -->
         <dependency>

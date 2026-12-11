@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PaymentCompleted",
+  "description": "The result of a payment, published by the payment service to payments.completed. Key: the order id.",
+  "type": "object",
+  "required": ["eventId", "orderId", "result"],
+  "properties": {
+    "eventId": {
+      "description": "Identifies the event; a redelivery has the same id.",
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "orderId": { "type": "integer" },
+    "result": { "type": "string", "enum": ["SUCCEEDED", "FAILED"] },
+    "version": {
+      "description": "New in v2. Counts the payment events of one order: 1, 2, 3, ...",
+      "type": ["integer", "null"],
+      "minimum": 1
+    }
+  }
+}

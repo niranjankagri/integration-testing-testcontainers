@@ -72,6 +72,8 @@ without changing the application connection or interrupting other integration te
 - **Missing events:** an order waiting over 15 minutes is overdue, and every hour reconciliation compares the events Kafka
   calls finished with `processed_events` and the dead-letter topic. Lag cannot show a skipped event; the comparison can.
 - **The check must not cause the loss:** it reads with auto-commit off, because it uses the service's consumer group.
+- **Schemas:** each event has a versioned JSON Schema, and the service checks incoming events against it, because the
+  JSON library alone turns the number 0 into `SUCCEEDED`. See [event-schemas.md](event-schemas.md).
 - **Dead-letter topic:** after the retries the record goes to `payments.completed.DLT` with headers naming the
   exception and its cause, and the partition moves on: one poison message cannot block the others.
 - **Explicit names:** the dead-letter topic is named in code. The default changed between Spring Kafka versions
@@ -104,6 +106,8 @@ Mutation checks, run by hand:
 | Retry broken JSON and invalid events (remove `addNotRetryableExceptions`) | **not caught** by the container tests (the event still reaches the dead-letter topic, a second later); `KafkaConfigTest` was added and now catches it |
 | Read the order without the row lock | caught by `tc317_aConcurrentDecisionIsNotOverwritten` |
 | Treat stale events as conflicts | caught by `tc314`, `tc315` and `PaymentDecisionTest` |
+| Do not enforce the payment schema | caught by `tc326` and `EventSchemasTest` |
+| Make a new payment field required, drop a payment result, or stop sending an order field | each caught by `EventSchemasTest` |
 | Leave auto-commit on in the reconciliation | **not caught** at first: the test's partition had no committed offset, so the check never read it; `tc322` now creates that case and catches it |
 | Ignore the dead-letter topic in the reconciliation | caught by `tc321` |
 | Treat waiting events as finished | caught by `tc322` |
@@ -117,7 +121,7 @@ table in the job summary; the reports are uploaded when a test fails.
 
 ## 11. What a real setup adds
 
-- Contract tests or a schema registry between event producers and consumers.
+- Consumer-driven contract tests for events (Pact messages), or a schema registry once several teams share many events.
 - Published rows are removed in bounded batches after 30 days by default; set `ORDERS_OUTBOX_RETENTION_DAYS` to match
   the audit policy. The claim lease supports multiple relay instances in this sample.
 - A 30-second claim lease recovers work from a crashed relay; stable event ids still let consumers handle a duplicate

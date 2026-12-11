@@ -9,13 +9,13 @@ so a failure in the report leads straight to the case below, and one case runs w
 | ID range | Area | Automated in |
 |---|---|---|
 | TC-201 to TC-206 | GraphQL API | `OrderGraphQlApiTest` |
-| TC-301 to TC-322 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest` |
+| TC-301 to TC-326 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events, schemas | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest` |
 | TC-401 to TC-406 | Database: migrations, constraints, outbox store | `DatabaseMigrationTest` |
 | TC-501 to TC-505 | Operations: health, metrics, consumer performance | `ObservabilityEndpointTest`, `PaymentConsumerPerformanceTest` (tag `performance`) |
 | TC-601 | Database network resilience: latency, connection loss and recovery | `DatabaseResilienceTest` |
 
-Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `PaymentDecisionTest` (payment rules) and
-`PaymentReconciliationTest` (a failing reconciliation).
+Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `PaymentDecisionTest` (payment rules),
+`PaymentReconciliationTest` (a failing reconciliation), `EventSchemasTest` and `SchemaCompatibilityTest` (event schemas).
 
 ## Setup
 
@@ -61,6 +61,10 @@ Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `Paym
 | TC-320 | An event skipped by an offset reset is found and can be replayed | Events / Reconciliation | High |
 | TC-321 | Duplicates and dead letters are not reported as missing | Events / Reconciliation | Medium |
 | TC-322 | A waiting event is not missing, and the check does not skip it | Events / Reconciliation | High |
+| TC-323 | A published OrderPlaced matches its schema | Events / Contract | High |
+| TC-324 | Unknown fields in a payment event are ignored | Events / Compatibility | High |
+| TC-325 | A new payment result is dead-lettered and not recorded | Events / Compatibility | High |
+| TC-326 | A wrongly typed payment pays nothing | Events / Negative | High |
 | TC-401 | All database migrations are applied | Database | High |
 | TC-402 | The database refuses a quantity outside 1-10 | Database | Medium |
 | TC-403 | The database refuses an unknown status | Database | Medium |
@@ -118,7 +122,7 @@ Use a new customer name per case, so other data cannot interfere.
 |---|---|---|
 | 1 | `{ order(id: "1") { id price } }` | A validation error naming `price` |
 
-## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`)
+## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`)
 
 ### TC-301 Placing an order publishes OrderPlaced keyed by the order id
 
@@ -278,6 +282,31 @@ Set `ORDERS_PAYMENT_RECONCILIATION_INTERVAL_MS=10000` to see the result quickly.
 |---|---|---|
 | 1 | Stop the payment listener; send SUCCEEDED for a new order; let the reconciliation run | `orders_payment_events_missing` is `0`; the lag is `1` |
 | 2 | Start the listener | The order becomes `PAID` |
+
+### TC-323 A published OrderPlaced matches its schema
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; read its event from `orders.placed` | It matches `schemas/order-placed/v1.json` (any JSON Schema validator); no field is missing from the schema |
+
+### TC-324 Unknown fields in a payment event are ignored
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send SUCCEEDED with extra fields, such as `"currency": "EUR"` | The order becomes `PAID` |
+
+### TC-325 A new payment result is dead-lettered and not recorded
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send the result `REFUNDED` | On the DLT, the reason names `/result`; the order stays `PLACED`; the event id is not in `processed_events` |
+| 2 | Send SUCCEEDED with a new event id | The order becomes `PAID` |
+
+### TC-326 A wrongly typed payment pays nothing
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send, one at a time: `"result": 0`, `"result": "0"`, `"orderId": <id>.7`, `"orderId": "<id>"`, and `"result": "FAILED", "result": "SUCCEEDED"` | Each goes to the DLT; the order stays `PLACED` |
 
 ## Database (`DatabaseMigrationTest`)
 

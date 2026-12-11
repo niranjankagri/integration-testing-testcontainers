@@ -24,6 +24,9 @@ somewhere else that breaks these tests; one clone and `mvnw verify` run everythi
 | `PaymentEventsTest` (7) | payment results update orders; duplicates are applied once; dead-lettered events can be replayed after missing orders appear | events sent with `KafkaTemplate`, Awaitility instead of sleeps |
 | `PaymentOrderingTest` (6) | payment events in the wrong order: an old one changes nothing, one that contradicts the order is recorded for a person, and two handlers cannot overwrite each other | raw JSON events; a replayed dead letter; an open transaction that holds the order row |
 | `MissingPaymentEventsTest` (4) | overdue payments; a payment event Kafka calls done but nobody processed is found and replayed; no false alarms; the check itself loses nothing | a real consumer-group offset reset |
+| `EventContractTest` (8) | the running service keeps to the event schemas: what it publishes, unknown fields, a new payment result, wrongly typed payments | raw JSON on real Kafka |
+| `EventSchemasTest` (24) | old and new schema versions work together; which payment events are read and which refused | unit test, no containers |
+| `SchemaCompatibilityTest` (17) | the compatibility check itself finds each kind of breaking change | unit test, no containers |
 | `PaymentReconciliationTest` (1) | a failing check does not look like a check that found nothing | unit test, no containers |
 | `PaymentDecisionTest` (14) | every combination of order state and payment event | parameterized unit test, no containers |
 | `KafkaConfigTest` (3) | which failures are retried and which go straight to the dead-letter topic | unit test, no containers |
@@ -32,12 +35,12 @@ somewhere else that breaks these tests; one clone and `mvnw verify` run everythi
 | `OutboxCrashRecoveryTest` (1) | a relay that dies after Kafka acknowledged an event, before the database mark: a restarted instance sends the event again with the same id once the claim lease expires, and marks it published | two service instances one after the other on their own PostgreSQL and Kafka; the crash is an `Error` thrown from `markPublished` |
 | `DatabaseResilienceTest` (1) | database calls see injected latency, fail during a network cut, and recover after the proxy is restored | PostgreSQL through Testcontainers Toxiproxy |
 
-**56 tests** cover database migrations, the GraphQL API, Kafka event processing, ordering and reconciliation, crash recovery of the outbox, database network resilience, and the operational endpoints.
+**105 tests** cover database migrations, the GraphQL API, Kafka event processing, schemas, ordering and reconciliation, crash recovery of the outbox, database network resilience, and the operational endpoints.
 
 The service also exposes **health and Prometheus metrics** through Spring Boot Actuator, with only the health and
 scrape endpoints available over HTTP.
 
-Every test except the unit tests (`KafkaConfigTest`, `PaymentDecisionTest`, `PaymentReconciliationTest`) starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 40 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-322, database TC-401 to TC-406, operations and performance TC-501 to TC-505, network resilience TC-601.
+Every test except the unit tests starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 44 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-326, database TC-401 to TC-406, operations and performance TC-501 to TC-505, network resilience TC-601.
 
 ## Local Prometheus, Grafana, and Tempo
 
@@ -118,6 +121,8 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 | A successful payment for a cancelled order | the order stays cancelled; the conflict is recorded and raises an alert, because the customer was charged | `tc313_aSuccessfulPaymentForACancelledOrderIsFlagged` |
 | An older event arrives after a newer one (a replayed dead letter) | recognised by its `version` and left out | `tc314_anOlderFailureArrivingAfterASuccessIsStale`, `tc315_aReplayedDeadLetterCannotUndoANewerPayment` |
 | Contradicting events without a version | flagged, because which one is newer is unknown | `tc316_contradictingEventsWithoutAVersionAreFlagged` |
+| A payment result the service does not know yet | dead-lettered, no guess; not recorded, so it can be replayed after an upgrade | `tc325_aNewPaymentResultIsDeadLetteredAndNotRecorded` |
+| A wrongly typed payment | refused, although the JSON library would convert it | `tc326_aWronglyTypedPaymentPaysNothing` |
 | A payment event skipped by an offset reset | found by comparing Kafka with the database, although the lag is zero; a replay repairs it | `tc320_anEventSkippedByAnOffsetResetIsFoundAndCanBeReplayed` |
 | Order placed | order and `OrderPlaced` outbox row commit together; the relay publishes it keyed by order id | `tc301_placingAnOrderPublishesOrderPlacedKeyedByTheOrderId`, `tc302_rollingBackAnOrderAlsoRollsBackItsOutboxEvent` |
 
@@ -133,6 +138,9 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 - **A lost payment.** When `FAILED` arrived first and `SUCCEEDED` second, the order was cancelled and the successful
   payment ignored with a log line: a customer charged for nothing, and nobody told. Payment events now carry a version,
   and a contradiction is recorded and raises an alert ([docs/payment-conflicts.md](docs/payment-conflicts.md)).
+- **A number that paid an order.** `"result": 0` was read as `SUCCEEDED`, because the JSON library turns a number into
+  the enum value at that position; `"orderId": 12.7` paid order 12. Incoming payments are now checked against a JSON
+  Schema first ([docs/event-schemas.md](docs/event-schemas.md)).
 - **A check that could cause the loss it looks for.** The reconciliation reads with the service's consumer group. With
   Kafka's default auto-commit, it moved the group's offset and the service skipped a waiting payment. My first test for
   that passed anyway; a mutation check showed it, and `tc322` now catches it.
@@ -181,7 +189,7 @@ Needs Java 21 or later and Docker Desktop.
 
 ```
 cd /d D:\Data\Work\portfolio-projects\integration-testing-testcontainers
-mvnw.cmd verify                       all 56 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
+mvnw.cmd verify                       all 105 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
 mvnw.cmd test -Dtest=PaymentEventsTest
 mvnw.cmd verify -Pperformance         only the consumer throughput and rebalancing tests (a few minutes)
 mvnw.cmd spring-boot:test-run         the service with the same containers; GraphiQL at http://localhost:8080/graphiql
@@ -193,10 +201,10 @@ mvnw.cmd spring-boot:test-run         the service with the same containers; Grap
 src/main/java/com/niranjankagri/orders/
   order/      Order, OrderRepository, OrderService, OrderGraphQlController, PlaceOrderInput, GraphQlErrors
   events/     Topics, OrderPlaced, PaymentCompleted, OutboxEventStore, OrderOutboxRelay, PaymentListener,
-              PaymentDecision, PaymentConflicts, OverduePayments, PaymentReconciliation, KafkaConfig,
-              ConsumerLagMetrics
+              PaymentDecision, PaymentConflicts, OverduePayments, PaymentReconciliation,
+              PaymentEventReader, KafkaConfig, ConsumerLagMetrics
 src/main/resources/
-  graphql/schema.graphqls    db/migration/V1__create_orders.sql    application.properties
+  graphql/schema.graphqls    schemas/ (JSON Schema per event and version)    db/migration/V1__create_orders.sql    application.properties
 observability/
   prometheus/prometheus.yml   prometheus/rules/   prometheus/tests/ (alert rule tests)   tempo/tempo.yml
   grafana/provisioning/       grafana/dashboards/
@@ -262,8 +270,9 @@ CI also runs every Friday at 23:15 UTC without a code change, so a broken depend
   restart.
 - Published outbox rows are removed in batches after 30 days by default. Set `ORDERS_OUTBOX_RETENTION_DAYS` to match
   the service's audit policy; archive events elsewhere if they must be retained longer. Pending rows are never removed.
-- One service. Contract tests between producer and consumer teams (for example with Pact or a schema registry) are
-  shown in my [pact-contract-testing](https://github.com/niranjankagri/pact-contract-testing) repository.
+- One service. The event schemas are checked here, but nothing proves that the payment service keeps to them. My
+  [pact-contract-testing](https://github.com/niranjankagri/pact-contract-testing) repository shows consumer-driven
+  contracts for an HTTP API, not for events.
 
 See [docs/framework-design.md](docs/framework-design.md) and [docs/interview-questions.md](docs/interview-questions.md).
 

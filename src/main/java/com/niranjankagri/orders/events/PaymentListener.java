@@ -12,7 +12,6 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Applies payment results to orders. Kafka delivers at least once, so the same event can arrive twice: each event id
@@ -26,20 +25,20 @@ public class PaymentListener {
     private final OrderRepository orders;
     private final PaymentConflicts conflicts;
     private final JdbcClient jdbc;
-    private final JsonMapper json;
+    private final PaymentEventReader reader;
     private final MeterRegistry metrics;
 
-    /** Spring injects the repository, the conflict store, the JDBC client for processed events and the JSON mapper. */
+    /** Spring injects the repository, the conflict store, the JDBC client for processed events and the event reader. */
     public PaymentListener(
             OrderRepository orders,
             PaymentConflicts conflicts,
             JdbcClient jdbc,
-            JsonMapper json,
+            PaymentEventReader reader,
             MeterRegistry metrics) {
         this.orders = orders;
         this.conflicts = conflicts;
         this.jdbc = jdbc;
-        this.json = json;
+        this.reader = reader;
         this.metrics = metrics;
     }
 
@@ -51,13 +50,7 @@ public class PaymentListener {
     @KafkaListener(topics = Topics.PAYMENTS_COMPLETED)
     @Transactional
     public void on(String message) {
-        PaymentCompleted event = json.readValue(message, PaymentCompleted.class); // broken JSON: not retried, see KafkaConfig
-        if (event.eventId() == null || event.orderId() == null || event.result() == null) {
-            throw new InvalidEventException("eventId, orderId and result are required: " + message);
-        }
-        if (event.version() != null && event.version() < 1) {
-            throw new InvalidEventException("version must be 1 or more: " + message);
-        }
+        PaymentCompleted event = reader.read(message); // broken or invalid: not retried, see KafkaConfig
         if (!markProcessed(event)) {
             log.info("Skipping event {}: already processed", event.eventId());
             recordOutcome("duplicate");
@@ -111,7 +104,7 @@ public class PaymentListener {
 
     /** An event that can never be processed, however often it is retried. */
     public static class InvalidEventException extends RuntimeException {
-        /** The message names the missing fields and quotes the event. */
+        /** The message says what is wrong and quotes the event. */
         public InvalidEventException(String message) {
             super(message);
         }
