@@ -29,7 +29,6 @@ import org.springframework.kafka.support.KafkaHeaders;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Compares the source with the target: every payment event Kafka says this service has finished must be in
@@ -51,7 +50,7 @@ public class PaymentReconciliation {
 
     private final ConsumerFactory<String, String> consumers;
     private final JdbcClient jdbc;
-    private final JsonMapper json;
+    private final PaymentEventReader reader;
     private final Clock clock;
     private final String groupId;
     private final AtomicInteger missing = new AtomicInteger();
@@ -60,13 +59,13 @@ public class PaymentReconciliation {
     public PaymentReconciliation(
             ConsumerFactory<String, String> consumers,
             JdbcClient jdbc,
-            JsonMapper json,
+            PaymentEventReader reader,
             Clock clock,
             MeterRegistry registry,
             @Value("${spring.kafka.consumer.group-id}") String groupId) {
         this.consumers = consumers;
         this.jdbc = jdbc;
-        this.json = json;
+        this.reader = reader;
         this.clock = clock;
         this.groupId = groupId;
         this.lastSuccess = clock.instant();
@@ -192,9 +191,8 @@ public class PaymentReconciliation {
     /** The event id, or null if the record cannot be read; such a record belongs in the dead-letter topic. */
     private UUID eventId(String value) {
         try {
-            PaymentCompleted event = value == null ? null : json.readValue(value, PaymentCompleted.class);
-            return event == null ? null : event.eventId();
-        } catch (JacksonException unreadable) {
+            return value == null ? null : reader.read(value).eventId();
+        } catch (JacksonException | PaymentListener.InvalidEventException unreadable) {
             return null;
         }
     }

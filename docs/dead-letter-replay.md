@@ -41,7 +41,8 @@ the output by its id.
 |---|---|
 | `No order <id>`: the order did not exist yet | yes, once the order exists (check with the `order(id)` query) |
 | A bug in the listener, now fixed and deployed | yes |
-| Broken JSON or missing fields | **no**: it fails the same way again. Fix it at the producer, which sends a corrected event with a new event id |
+| A value this version does not know, such as a new payment result | yes, once a version that knows it is deployed |
+| Broken JSON, a wrong type or missing fields | **no**: it fails the same way again. Fix it at the producer, which sends a corrected event with a new event id |
 
 ## 4. Replay one record
 

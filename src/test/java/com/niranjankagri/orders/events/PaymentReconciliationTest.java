@@ -13,7 +13,6 @@ import org.apache.kafka.common.KafkaException;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.kafka.core.ConsumerFactory;
-import tools.jackson.databind.json.JsonMapper;
 
 /** What happens when the check itself fails; no containers. */
 class PaymentReconciliationTest {
@@ -29,7 +28,7 @@ class PaymentReconciliationTest {
         when(consumers.createConsumer(any(), any(), any(), any())).thenThrow(new KafkaException("broker unreachable"));
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         PaymentReconciliation reconciliation = new PaymentReconciliation(
-                consumers, mock(JdbcClient.class), JsonMapper.builder().build(), clock, registry, "group");
+                consumers, mock(JdbcClient.class), mock(PaymentEventReader.class), clock, registry, "group");
 
         when(clock.instant()).thenReturn(start.plusSeconds(7200));
         assertThatCode(reconciliation::run).doesNotThrowAnyException();

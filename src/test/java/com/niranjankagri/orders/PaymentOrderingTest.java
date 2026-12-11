@@ -163,7 +163,7 @@ class PaymentOrderingTest {
 
             ConsumerRecord<String, String> dead = dlt.awaitRecord(r -> r.value().contains(invalid.toString()));
             assertThat(new String(dead.headers().lastHeader(KafkaHeaders.DLT_EXCEPTION_MESSAGE).value(), UTF_8))
-                    .contains("version must be 1 or more");
+                    .contains("/version").contains("minimum");
         }
         assertThat(status(order)).isEqualTo(OrderStatus.PLACED);
     }
