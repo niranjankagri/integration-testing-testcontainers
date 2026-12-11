@@ -5,7 +5,7 @@ asynchronous assertions) that come up in SDET and QA lead interviews. Each answe
 pointer. Links go to
 [github.com/niranjankagri/integration-testing-testcontainers](https://github.com/niranjankagri/integration-testing-testcontainers).
 
-Versions: Java 21, Spring Boot 4.1, Testcontainers 2.0, PostgreSQL 18, Apache Kafka 4.1 (native image), JUnit 5,
+Versions: Java 21, Spring Boot 4.2, Testcontainers 2.0, PostgreSQL 18, Apache Kafka 4.1 (native image), JUnit 5,
 Awaitility 4.
 
 ## Contents
@@ -23,7 +23,7 @@ Between unit tests (one class, no I/O) and end-to-end tests (the whole system, o
 service with its real dependencies: database, broker, cache. They find what unit tests cannot (SQL, mappings,
 serialization, configuration) and are much cheaper and more stable than end-to-end tests.
 
-**In the project:** every test except `KafkaConfigTest` is an integration test of the order service.
+**In the project:** 66 of the 132 tests run the order service against real containers; the other 66 are fast unit tests of its rules.
 
 ### Q2. Why should an SDET own integration tests?
 
@@ -75,7 +75,7 @@ Start containers once per run, not per test: one cached Spring context for all c
 images (Alpine, the native Kafka image). Avoid restarting the context with `@DirtiesContext` or different
 configurations.
 
-**In the project:** one `@IntegrationTest` annotation for all classes; 21 tests in about 21 seconds.
+**In the project:** one `@IntegrationTest` annotation for most classes; 132 tests in about a minute and a half in CI.
 
 ### Q9. Why pin image versions?
 
@@ -148,7 +148,7 @@ not happen needs a time bound.
 
 Too short: flaky. Too long: slow for every run. A sleep waits for a guess, not for the condition.
 
-**In the project:** no `Thread.sleep` anywhere in the tests.
+**In the project:** no test sleeps to wait for a result; the only `Thread.sleep` sets the pace of the events in the performance test.
 
 ### Q19. What does Awaitility do?
 
@@ -162,7 +162,7 @@ clear message when the state never appears.
 Bound the wait with a later message that must be processed after the one under test (same key, same partition), wait
 for that, then assert the earlier one had no effect. Better than "sleep 5 seconds and check".
 
-**In the project:** `aRedeliveredEventIsAppliedOnlyOnce`.
+**In the project:** `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 
 ### Q21. What delivery guarantees does Kafka give?
 
@@ -198,7 +198,7 @@ or apply it twice (change done, id not). In one transaction both happen or neith
 A message that fails every time it is processed. Without handling, the consumer retries it forever and every later
 message in that partition is stuck behind it.
 
-**In the project:** `brokenJsonGoesToTheDeadLetterTopicAndDoesNotBlockLaterEvents`.
+**In the project:** `tc307_brokenJsonGoesToTheDeadLetterTopicAndDoesNotBlockLaterEvents`.
 
 ### Q26. What is a dead-letter topic?
 
@@ -273,13 +273,15 @@ Possible across services. Retry for a while; if the data still does not exist, d
 Assert its fields, types and key from the consumer's point of view; across teams, use contract tests (Pact for
 messages) or a schema registry with compatibility rules.
 
-**In the project:** `OrderPlacedEventTest` checks every field; Pact is shown in my pact-contract-testing repository.
+**In the project:** each event has a versioned JSON Schema. Tests check that old and new versions work together, and CI
+refuses edits to a published one ([event-schemas.md](event-schemas.md)). Message contracts with Pact are not done.
 
 ### Q36. What would you monitor in production?
 
 Consumer lag, dead-letter topic size and age, retry rates, processing time, and duplicate rates.
 
-**In the project:** listed in the design doc's last section.
+**In the project:** nine Prometheus alerts with their own tests, for example on consumer lag, dead letters, lost events
+and possible double charges.
 
 ## 3. Testing GraphQL APIs
 
@@ -376,9 +378,9 @@ timeouts that only matter on failure, no order dependence, and no retries that h
 
 Break the code on purpose (mutation testing, by hand or with PIT) and check that a test fails.
 
-**In the project:** two mutations; one was caught, one revealed a gap that a new unit test closed.
+**In the project:** 27 by hand; 23 were caught at once, and four revealed gaps that better tests closed.
 
-### Q51. What did the mutation check teach you?
+### Q51. What did the mutation checks teach you?
 
 That "ends in the dead-letter topic" was tested but "is not retried" was not. End-to-end assertions can pass for the
 wrong reason; some rules need their own direct test.
@@ -387,7 +389,7 @@ wrong reason; some rules need their own direct test.
 
 ### Q52. How long may integration tests take?
 
-Minutes, not hours. Here about 21 seconds; most suites stay fast by sharing containers and avoiding context restarts.
+Minutes, not hours. Here about a minute and a half in CI; most suites stay fast by sharing containers and avoiding context restarts.
 Slow suites stop being run.
 
 **In the project:** one cached context.
@@ -397,7 +399,7 @@ Slow suites stop being run.
 Read the test's log (container start-up, application errors), run the single test locally (same containers), and look
 at the topics or tables directly; Testcontainers can keep containers running for inspection.
 
-**In the project:** Surefire reports are uploaded when CI fails.
+**In the project:** CI uploads the test reports after every run, also after a failed one.
 
 ### Q54. Why is the service in the same repository as the tests?
 
@@ -417,7 +419,8 @@ tests only, and move test data creation into the tests.
 Both. Integration tests prove one service handles events correctly with real infrastructure; contract tests prove
 producer and consumer agree without running both together.
 
-**In the project:** this repository plus pact-contract-testing.
+**In the project:** integration tests and event schemas are here. My pact-contract-testing repository shows contract tests
+for an HTTP API, not for events.
 
 ### Q57. A consumer test passes locally but times out in CI. What do you check?
 
@@ -443,7 +446,8 @@ I test event-driven systems".
 
 ### Q60. What was the most useful lesson?
 
-That the tests found two real problems I had not expected (a renamed default topic, a missing retry check) and that
-the absence of something needs a deliberate bound to test.
+That a green suite says little about cases nobody thought of. All tests passed while the service ignored a possible double
+charge, accepted `"result": 0` as a successful payment, and could be stopped by one large invalid message. I found these
+by asking what the tests do **not** cover, and then writing the failing test first.
 
 **In the project:** the README's "What the tests found".
