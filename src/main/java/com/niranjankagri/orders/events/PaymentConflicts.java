@@ -5,7 +5,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Component;
 
-/** Payment results that contradict the order, kept until a person resolves them, and how many are open. */
+/** Payment results that contradict the order, and possible double charges, kept until a person resolves them, and how many are open. */
 @Component
 public class PaymentConflicts {
 

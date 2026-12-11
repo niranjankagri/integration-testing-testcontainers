@@ -83,7 +83,8 @@ without changing the application connection or interrupting other integration te
 - **Explicit names:** the dead-letter topic is named in code. The default changed between Spring Kafka versions
   (`.DLT` before 4.0, `-dlt` since), which the tests caught.
 - **State rules:** a payment result only changes a `PLACED` order. For a decided order, a result that agrees is ignored,
-  an older one (by `version`) is stale, and one that contradicts the order is recorded for a person and raises an alert:
+  an older failure (by `version`) is stale, and one that contradicts the order or may be a second charge is recorded for a
+  person and raises an alert. A success is never stale, because the money was taken:
   ignoring a successful payment for a cancelled order would hide that the customer was charged.
 - **Version, not arrival order:** Kafka orders one partition only, and a replayed dead letter arrives late. Events
   without a version are still accepted, so the payment service can add it later.
@@ -110,6 +111,7 @@ Mutation checks, run by hand:
 | Retry broken JSON and invalid events (remove `addNotRetryableExceptions`) | **not caught** by the container tests (the event still reaches the dead-letter topic, a second later); `KafkaConfigTest` was added and now catches it |
 | Read the order without the row lock | caught by `tc317_aConcurrentDecisionIsNotOverwritten` |
 | Treat stale events as conflicts | caught by `tc314`, `tc315` and `PaymentDecisionTest` |
+| Change the double-payment rule in four ways | three caught by `PaymentDecisionTest`; the fourth showed a missing case, now added |
 | Do not enforce the payment schema | caught by `tc326` and `EventSchemasTest` |
 | Make a new payment field required, drop a payment result, or stop sending an order field | each caught by `EventSchemasTest` |
 | Leave auto-commit on in the reconciliation | **not caught** at first: the test's partition had no committed offset, so the check never read it; `tc322` now creates that case and catches it |

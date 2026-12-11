@@ -74,8 +74,8 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: A payment result contradicts its order
-              description: For example a customer was charged for a cancelled order. See docs/payment-conflicts.md.
+              summary: A payment needs a person to look at it
+              description: For example a customer was charged twice, or for a cancelled order. See docs/payment-conflicts.md.
       - eval_time: 15m
         alertname: PaymentConflictOpen
         exp_alerts: []

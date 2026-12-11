@@ -9,7 +9,7 @@ so a failure in the report leads straight to the case below, and one case runs w
 | ID range | Area | Automated in |
 |---|---|---|
 | TC-201 to TC-206 | GraphQL API | `OrderGraphQlApiTest` |
-| TC-301 to TC-334 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events, schemas, dead letters and replay | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest` |
+| TC-301 to TC-337 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events, schemas, dead letters and replay | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest` |
 | TC-401 to TC-406 | Database: migrations, constraints, outbox store | `DatabaseMigrationTest` |
 | TC-501 to TC-505 | Operations: health, metrics, consumer performance | `ObservabilityEndpointTest`, `PaymentConsumerPerformanceTest` (tag `performance`) |
 | TC-601 | Database network resilience: latency, connection loss and recovery | `DatabaseResilienceTest` |
@@ -73,6 +73,9 @@ Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `Paym
 | TC-332 | An empty message is dead-lettered without a retry | Events / Negative | Medium |
 | TC-333 | Dead letters are kept for 30 days | Events / Operations | Medium |
 | TC-334 | A large invalid event does not block its partition | Events / Resilience | High |
+| TC-335 | A second successful payment is flagged | Events / Ordering | High |
+| TC-336 | The same payment reported again is ignored | Events / Ordering | Medium |
+| TC-337 | An older success for a cancelled order is flagged | Events / Ordering | High |
 | TC-401 | All database migrations are applied | Database | High |
 | TC-402 | The database refuses a quantity outside 1-10 | Database | Medium |
 | TC-403 | The database refuses an unknown status | Database | Medium |
@@ -366,6 +369,25 @@ Set `ORDERS_PAYMENT_RECONCILIATION_INTERVAL_MS=10000` to see the result quickly.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Send an invalid event of 400 KB, then one of 1,048,000 bytes; after each, SUCCEEDED for a new order with the same key as the large event | The orders become `PAID` |
+
+### TC-335 A second successful payment is flagged
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send SUCCEEDED with version 1, then SUCCEEDED with version 2 and a new event id | The order stays `PAID`; one row in `payment_conflicts` |
+| 2 | Repeat with new orders: version 2 then 1, and both without a version | One row each |
+
+### TC-336 The same payment reported again is ignored
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send SUCCEEDED with version 1 twice, with different event ids | Ignored metric + 1; no row in `payment_conflicts` |
+
+### TC-337 An older success for a cancelled order is flagged
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send FAILED with version 2, then SUCCEEDED with version 1 | The order stays `CANCELLED`; one row in `payment_conflicts` |
 
 ## Database (`DatabaseMigrationTest`)
 

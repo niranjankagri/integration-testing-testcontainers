@@ -45,7 +45,8 @@ public class PaymentListener {
     /**
      * Handles one payment event in one transaction: parse and validate it, skip it if its id was seen before, then
      * mark the order PAID or CANCELLED. Only an order that is still PLACED changes. An event for a finished order is
-     * ignored if it agrees or is out of date, and recorded for a person if it contradicts the order.
+     * ignored if it agrees or is out of date, and recorded for a person if it contradicts the order or may be a second
+     * charge.
      */
     @KafkaListener(topics = Topics.PAYMENTS_COMPLETED)
     @Transactional
@@ -75,7 +76,7 @@ public class PaymentListener {
                 recordOutcome("stale");
             }
             case CONFLICT -> {
-                log.warn("Order {} is {} but payment event {} says {}", order.id(), order.status(), event.eventId(),
+                log.warn("Order {} is {} and payment event {} says {}: a person has to check", order.id(), order.status(), event.eventId(),
                         event.result());
                 conflicts.record(order, event);
                 recordOutcome("conflict");

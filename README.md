@@ -22,7 +22,7 @@ somewhere else that breaks these tests; one clone and `mvnw verify` run everythi
 | `OrderGraphQlApiTest` (6) | queries, the mutation, validation errors, schema rejections, data isolation | `HttpGraphQlTester` over real HTTP |
 | `OrderPlacedEventTest` (3) | the order and outbox row commit together; the relay publishes `OrderPlaced` keyed by order id | real PostgreSQL transaction and a probe consumer on Kafka |
 | `PaymentEventsTest` (7) | payment results update orders; duplicates are applied once; dead-lettered events can be replayed after missing orders appear | events sent with `KafkaTemplate`, Awaitility instead of sleeps |
-| `PaymentOrderingTest` (6) | payment events in the wrong order: an old one changes nothing, one that contradicts the order is recorded for a person, and two handlers cannot overwrite each other | raw JSON events; a replayed dead letter; an open transaction that holds the order row |
+| `PaymentOrderingTest` (11) | payment events in the wrong order: an old one changes nothing, one that contradicts the order or may be a double charge is recorded for a person, and two handlers cannot overwrite each other | raw JSON events; a replayed dead letter; an open transaction that holds the order row |
 | `MissingPaymentEventsTest` (4) | overdue payments; a payment event Kafka calls done but nobody processed is found and replayed; no false alarms; the check itself loses nothing | a real consumer-group offset reset |
 | `EventContractTest` (8) | the running service keeps to the event schemas: what it publishes, unknown fields, a new payment result, wrongly typed payments | raw JSON on real Kafka |
 | `DeadLetterTest` (7) | the dead-letter topic itself: nothing is lost while it cannot be written, empty and very large events, retention | a topic made to refuse records |
@@ -30,19 +30,19 @@ somewhere else that breaks these tests; one clone and `mvnw verify` run everythi
 | `EventSchemasTest` (24) | old and new schema versions work together; which payment events are read and which refused | unit test, no containers |
 | `SchemaCompatibilityTest` (17) | the compatibility check itself finds each kind of breaking change | unit test, no containers |
 | `PaymentReconciliationTest` (1) | a failing check does not look like a check that found nothing | unit test, no containers |
-| `PaymentDecisionTest` (14) | every combination of order state and payment event | parameterized unit test, no containers |
+| `PaymentDecisionTest` (20) | every combination of order state and payment event | parameterized unit test, no containers |
 | `KafkaConfigTest` (4) | which failures are retried and which go straight to the dead-letter topic; the failure counters start at 0 | unit test, no containers |
 | `ObservabilityEndpointTest` (3) | health and Prometheus endpoints work; configuration details are not exposed | real HTTP requests to the random application port |
 | `ConsumerLagTest` (1) | the consumer-lag gauge counts uncommitted payment events while the listener is stopped, and returns to zero after the backlog is processed | the listener container paused and resumed; three payments sent while paused |
 | `OutboxCrashRecoveryTest` (1) | a relay that dies after Kafka acknowledged an event, before the database mark: a restarted instance sends the event again with the same id once the claim lease expires, and marks it published | two service instances one after the other on their own PostgreSQL and Kafka; the crash is an `Error` thrown from `markPublished` |
 | `DatabaseResilienceTest` (1) | database calls see injected latency, fail during a network cut, and recover after the proxy is restored | PostgreSQL through Testcontainers Toxiproxy |
 
-**121 tests** cover database migrations, the GraphQL API, Kafka event processing, schemas, ordering, reconciliation, dead letters and replay, crash recovery of the outbox, database network resilience, and the operational endpoints.
+**132 tests** cover database migrations, the GraphQL API, Kafka event processing, schemas, ordering, reconciliation, dead letters and replay, crash recovery of the outbox, database network resilience, and the operational endpoints.
 
 The service also exposes **health and Prometheus metrics** through Spring Boot Actuator, with only the health and
 scrape endpoints available over HTTP.
 
-Every test except the unit tests starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 52 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-334, database TC-401 to TC-406, operations and performance TC-501 to TC-505, network resilience TC-601.
+Every test except the unit tests starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 55 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-337, database TC-401 to TC-406, operations and performance TC-501 to TC-505, network resilience TC-601.
 
 ## Local Prometheus, Grafana, and Tempo
 
@@ -121,7 +121,9 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 | Required field missing | straight to the dead-letter topic | `tc308_anEventWithoutRequiredFieldsGoesToTheDeadLetterTopic` |
 | Unknown order (maybe not committed yet) | retried, then dead-lettered; nothing marked as processed, so a replay can still work | `tc309_anEventForAnUnknownOrderIsRetriedThenDeadLettered` |
 | A successful payment for a cancelled order | the order stays cancelled; the conflict is recorded and raises an alert, because the customer was charged | `tc313_aSuccessfulPaymentForACancelledOrderIsFlagged` |
-| An older event arrives after a newer one (a replayed dead letter) | recognised by its `version` and left out | `tc314_anOlderFailureArrivingAfterASuccessIsStale`, `tc315_aReplayedDeadLetterCannotUndoANewerPayment` |
+| An older failure arrives after a newer event (a replayed dead letter) | recognised by its `version` and left out | `tc314_anOlderFailureArrivingAfterASuccessIsStale`, `tc315_aReplayedDeadLetterCannotUndoANewerPayment` |
+| A second successful payment for a paid order | flagged as a possible double charge, unless it has the same version, so it is the same payment reported again | `tc335_aSecondSuccessfulPaymentIsFlagged`, `tc336_theSamePaymentReportedAgainIsIgnored` |
+| An older success arrives after a newer failure | flagged: however late the event, the customer was charged | `tc337_anOlderSuccessForACancelledOrderIsFlagged` |
 | Contradicting events without a version | flagged, because which one is newer is unknown | `tc316_contradictingEventsWithoutAVersionAreFlagged` |
 | A payment result the service does not know yet | dead-lettered, no guess; not recorded, so it can be replayed after an upgrade | `tc325_aNewPaymentResultIsDeadLetteredAndNotRecorded` |
 | A wrongly typed payment | refused, although the JSON library would convert it | `tc326_aWronglyTypedPaymentPaysNothing` |
@@ -142,6 +144,8 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 - **A lost payment.** When `FAILED` arrived first and `SUCCEEDED` second, the order was cancelled and the successful
   payment ignored with a log line: a customer charged for nothing, and nobody told. Payment events now carry a version,
   and a contradiction is recorded and raises an alert ([docs/payment-conflicts.md](docs/payment-conflicts.md)).
+- **A double charge nobody saw.** A second successful payment for a paid order was ignored with a log line. Now only a
+  payment with the same version is; any other is recorded and raises an alert (`tc335`).
 - **One message that stopped all others.** An invalid event of 400 KB blocked its partition for good. The error message
   quoted the event and was copied into the dead letter's headers; the dead letter became too large for its topic, so the
   service tried again forever, and every later payment waited (`tc334`).
@@ -198,7 +202,7 @@ Needs Java 21 or later and Docker Desktop.
 
 ```
 cd /d D:\Data\Work\portfolio-projects\integration-testing-testcontainers
-mvnw.cmd verify                       all 121 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
+mvnw.cmd verify                       all 132 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
 mvnw.cmd test -Dtest=PaymentEventsTest
 mvnw.cmd verify -Pperformance         only the consumer throughput and rebalancing tests (a few minutes)
 mvnw.cmd spring-boot:test-run         the service with the same containers; GraphiQL at http://localhost:8080/graphiql
