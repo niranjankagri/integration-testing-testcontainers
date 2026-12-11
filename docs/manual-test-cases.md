@@ -9,12 +9,13 @@ so a failure in the report leads straight to the case below, and one case runs w
 | ID range | Area | Automated in |
 |---|---|---|
 | TC-201 to TC-206 | GraphQL API | `OrderGraphQlApiTest` |
-| TC-301 to TC-318 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest` |
+| TC-301 to TC-322 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest` |
 | TC-401 to TC-406 | Database: migrations, constraints, outbox store | `DatabaseMigrationTest` |
 | TC-501 to TC-505 | Operations: health, metrics, consumer performance | `ObservabilityEndpointTest`, `PaymentConsumerPerformanceTest` (tag `performance`) |
 | TC-601 | Database network resilience: latency, connection loss and recovery | `DatabaseResilienceTest` |
 
-Not listed: the unit tests `KafkaConfigTest` (which failures are retried) and `PaymentDecisionTest` (payment rules).
+Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `PaymentDecisionTest` (payment rules) and
+`PaymentReconciliationTest` (a failing reconciliation).
 
 ## Setup
 
@@ -56,6 +57,10 @@ Not listed: the unit tests `KafkaConfigTest` (which failures are retried) and `P
 | TC-316 | Contradicting events without a version are flagged | Events / Compatibility | Medium |
 | TC-317 | A concurrent decision is not overwritten | Events / Concurrency | High |
 | TC-318 | An invalid version goes to the dead-letter topic | Events / Negative | Medium |
+| TC-319 | An order waiting too long for its payment is overdue | Events / Monitoring | High |
+| TC-320 | An event skipped by an offset reset is found and can be replayed | Events / Reconciliation | High |
+| TC-321 | Duplicates and dead letters are not reported as missing | Events / Reconciliation | Medium |
+| TC-322 | A waiting event is not missing, and the check does not skip it | Events / Reconciliation | High |
 | TC-401 | All database migrations are applied | Database | High |
 | TC-402 | The database refuses a quantity outside 1-10 | Database | Medium |
 | TC-403 | The database refuses an unknown status | Database | Medium |
@@ -113,7 +118,7 @@ Use a new customer name per case, so other data cannot interfere.
 |---|---|---|
 | 1 | `{ order(id: "1") { id price } }` | A validation error naming `price` |
 
-## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`)
+## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`)
 
 ### TC-301 Placing an order publishes OrderPlaced keyed by the order id
 
@@ -242,6 +247,37 @@ injects the crash).
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Place an order; send SUCCEEDED with version 0 | On the DLT at once, "version must be 1 or more"; the order stays `PLACED` |
+
+### TC-319 An order waiting too long for its payment is overdue
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place two orders; set their `created_at` to 14 and 16 minutes ago | `orders_payment_overdue` rises by 1 (only the older one) |
+| 2 | Send SUCCEEDED for the older order | It becomes `PAID`; the gauge falls back |
+
+### TC-320 An event skipped by an offset reset is found and can be replayed
+
+Set `ORDERS_PAYMENT_RECONCILIATION_INTERVAL_MS=10000` to see the result quickly.
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; stop the service; send SUCCEEDED; move the group past it (`kafka-consumer-groups.sh --reset-offsets --to-latest --execute`) | The offset moves |
+| 2 | Start the service | The order stays `PLACED`; the lag is `0`; `orders_payment_events_missing` becomes `1` and the log names the position |
+| 3 | Replay the record (`docs/missing-payment-events.md`) | The order becomes `PAID`; the gauge returns to `0` |
+
+### TC-321 Duplicates and dead letters are not reported as missing
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Send the same payment twice, broken JSON, and a payment for an unknown order | Handled as in TC-306, TC-307 and TC-309 |
+| 2 | Wait for the next reconciliation | `orders_payment_events_missing` is `0` |
+
+### TC-322 A waiting event is not missing, and the check does not skip it
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Stop the payment listener; send SUCCEEDED for a new order; let the reconciliation run | `orders_payment_events_missing` is `0`; the lag is `1` |
+| 2 | Start the listener | The order becomes `PAID` |
 
 ## Database (`DatabaseMigrationTest`)
 

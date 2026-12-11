@@ -49,8 +49,8 @@ The alert clears once nothing is open. Resolving a conflict does not change the 
 ## Limits
 
 - Only the order's status is protected. Refunding the customer is not automated.
-- The first result for a `PLACED` order is applied even if its version is above 1: the service does not detect that an
-  earlier event is missing.
+- The first result for a `PLACED` order is applied even if its version is above 1: gaps in the versions are
+  not checked. See [missing-payment-events.md](missing-payment-events.md) for what is.
 - A second successful payment for a paid order, under a new event id, counts as `ignored`: it may be a double charge.
 
 Tests: `PaymentOrderingTest` (real PostgreSQL and Kafka) and `PaymentDecisionTest` (the rules).

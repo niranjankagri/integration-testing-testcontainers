@@ -80,6 +80,65 @@ tests:
         alertname: PaymentConflictOpen
         exp_alerts: []
 
+  # An overdue order: quiet while it may still be paid (five minutes), then firing, then gone once it is paid.
+  - interval: 1m
+    input_series:
+      - series: 'orders_payment_overdue{job="order-service", instance="one:8080"}'
+        values: '0 0 1x10 0x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentOverdue
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: PaymentOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: An order has waited too long for its payment result
+              description: The payment event may be missing. See docs/missing-payment-events.md.
+      - eval_time: 15m
+        alertname: PaymentOverdue
+        exp_alerts: []
+
+  # Two instances find the same lost events: one alert.
+  - interval: 1m
+    input_series:
+      - series: 'orders_payment_events_missing{job="order-service", instance="one:8080"}'
+        values: '0 0 2x10'
+      - series: 'orders_payment_events_missing{job="order-service", instance="two:8080"}'
+        values: '0 0 2x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaymentEventsMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PaymentEventsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: Payment events were lost
+              description: Kafka counts them as done, but the service never processed them. See docs/missing-payment-events.md.
+
+  # The hourly check stops succeeding: one late run is fine, two hours are not.
+  - interval: 1m
+    input_series:
+      - series: 'orders_payment_reconciliation_age_seconds{job="order-service", instance="one:8080"}'
+        values: '0+60x140'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: PaymentReconciliationStalled
+        exp_alerts: []
+      - eval_time: 130m
+        alertname: PaymentReconciliationStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: The check for lost payment events has not succeeded for two hours
+              description: Check the order service logs, Kafka and the database.
+
   # A dead-lettered payment raises the alert after one minute.
   - interval: 1m
     input_series:
