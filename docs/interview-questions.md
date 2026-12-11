@@ -205,7 +205,8 @@ message in that partition is stuck behind it.
 A topic where messages that could not be processed are published, with headers describing the failure, so the
 partition moves on and a person can inspect and replay them.
 
-**In the project:** `payments.completed.DLT`; the tests read its headers.
+**In the project:** `payments.completed.DLT`; the tests read its headers, and a tested tool replays events from it
+([dead-letter-replay.md](dead-letter-replay.md)).
 
 ### Q27. Which errors should be retried?
 
@@ -226,7 +227,10 @@ event still ends in the dead-letter topic, just later). A unit test now checks t
 That Spring Kafka 4 changed the default dead-letter topic name from `.DLT` to `-dlt`. Failed messages went to a topic
 nobody read, and three tests timed out. The topic is now named explicitly.
 
-**In the project:** the comment in [KafkaConfig](../src/main/java/com/niranjankagri/orders/events/KafkaConfig.java).
+Later tests found a worse one: one invalid event of 400 KB stopped its partition. The error message quoted the event and
+was copied into the dead letter's headers, so the dead letter was too large for its topic and was retried forever.
+
+**In the project:** the comment in [KafkaConfig](../src/main/java/com/niranjankagri/orders/events/KafkaConfig.java), and `DeadLetterTest`.
 
 ### Q30. Why are events keyed?
 

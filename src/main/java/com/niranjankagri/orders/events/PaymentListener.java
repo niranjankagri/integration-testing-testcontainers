@@ -104,9 +104,14 @@ public class PaymentListener {
 
     /** An event that can never be processed, however often it is retried. */
     public static class InvalidEventException extends RuntimeException {
-        /** The message says what is wrong and quotes the event. */
+        private static final int MAX_LENGTH = 500;
+
+        /**
+         * The message says what is wrong and quotes the event. It is cut, because it is copied into the headers of the
+         * dead letter: with a large event quoted in full, the dead letter would not fit into its topic.
+         */
         public InvalidEventException(String message) {
-            super(message);
+            super(message.length() <= MAX_LENGTH ? message : message.substring(0, MAX_LENGTH) + "...");
         }
     }
 

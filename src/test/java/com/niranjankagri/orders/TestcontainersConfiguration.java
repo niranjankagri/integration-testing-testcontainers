@@ -23,10 +23,19 @@ public class TestcontainersConfiguration {
         return new PostgreSQLContainer(DockerImageName.parse("postgres:18-alpine"));
     }
 
-    /** The GraalVM native Kafka image starts in about a second, much faster than the JVM one. */
+    /** See {@link #newKafka()}. */
     @Bean
     @ServiceConnection
     public KafkaContainer kafka() {
-        return new KafkaContainer(DockerImageName.parse("apache/kafka-native:4.1.1"));
+        return newKafka();
+    }
+
+    /**
+     * The GraalVM native Kafka image starts in about a second, much faster than the JVM one. On a CI runner it
+     * sometimes crashes while starting (a segmentation fault, seen on 11 Dec 2026), so the start is tried again. Only
+     * the start: a failing test is never repeated.
+     */
+    static KafkaContainer newKafka() {
+        return new KafkaContainer(DockerImageName.parse("apache/kafka-native:4.1.1")).withStartupAttempts(3);
     }
 }

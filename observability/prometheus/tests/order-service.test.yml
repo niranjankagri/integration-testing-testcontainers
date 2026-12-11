@@ -156,3 +156,45 @@ tests:
             exp_annotations:
               summary: A payment event was sent to the dead-letter topic
               description: At least one payment event was dead-lettered in the last five minutes.
+
+  # A dead letter before the first scrape of a new instance: the counter does not start at 0, its first sample is already 1. One alert, gone after a few minutes.
+  - interval: 1m
+    input_series:
+      - series: 'orders_payment_events_total{job="order-service", instance="one:8080", outcome="dead_lettered"}'
+        values: '_ _ 1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentDeadLettered
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: order-service
+              instance: one:8080
+              outcome: dead_lettered
+            exp_annotations:
+              summary: A payment event was sent to the dead-letter topic
+              description: At least one payment event was dead-lettered in the last five minutes.
+      - eval_time: 18m
+        alertname: PaymentDeadLettered
+        exp_alerts: []
+
+  # The same for a dead letter that could not be written: the counter does not start at 0, its first sample is already 1. One alert, gone after a few minutes.
+  - interval: 1m
+    input_series:
+      - series: 'orders_payment_events_total{job="order-service", instance="one:8080", outcome="recovery_failed"}'
+        values: '_ _ 1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentRecoveryFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: order-service
+              instance: one:8080
+              outcome: recovery_failed
+            exp_annotations:
+              summary: Kafka failed to publish a recovered payment event
+              description: At least one dead-letter recovery publish failed in the last five minutes.
+      - eval_time: 18m
+        alertname: PaymentRecoveryFailed
+        exp_alerts: []
