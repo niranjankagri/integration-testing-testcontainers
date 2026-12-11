@@ -22,24 +22,26 @@ somewhere else that breaks these tests; one clone and `mvnw verify` run everythi
 | `OrderGraphQlApiTest` (6) | queries, the mutation, validation errors, schema rejections, data isolation | `HttpGraphQlTester` over real HTTP |
 | `OrderPlacedEventTest` (3) | the order and outbox row commit together; the relay publishes `OrderPlaced` keyed by order id | real PostgreSQL transaction and a probe consumer on Kafka |
 | `PaymentEventsTest` (7) | payment results update orders; duplicates are applied once; dead-lettered events can be replayed after missing orders appear | events sent with `KafkaTemplate`, Awaitility instead of sleeps |
+| `PaymentOrderingTest` (6) | payment events in the wrong order: an old one changes nothing, one that contradicts the order is recorded for a person, and two handlers cannot overwrite each other | raw JSON events; a replayed dead letter; an open transaction that holds the order row |
+| `PaymentDecisionTest` (14) | every combination of order state and payment event | parameterized unit test, no containers |
 | `KafkaConfigTest` (3) | which failures are retried and which go straight to the dead-letter topic | unit test, no containers |
 | `ObservabilityEndpointTest` (3) | health and Prometheus endpoints work; configuration details are not exposed | real HTTP requests to the random application port |
 | `ConsumerLagTest` (1) | the consumer-lag gauge counts uncommitted payment events while the listener is stopped, and returns to zero after the backlog is processed | the listener container paused and resumed; three payments sent while paused |
 | `OutboxCrashRecoveryTest` (1) | a relay that dies after Kafka acknowledged an event, before the database mark: a restarted instance sends the event again with the same id once the claim lease expires, and marks it published | two service instances one after the other on their own PostgreSQL and Kafka; the crash is an `Error` thrown from `markPublished` |
 | `DatabaseResilienceTest` (1) | database calls see injected latency, fail during a network cut, and recover after the proxy is restored | PostgreSQL through Testcontainers Toxiproxy |
 
-**31 tests** cover database migrations, the GraphQL API, Kafka event processing, crash recovery of the outbox, database network resilience, and the operational endpoints.
+**51 tests** cover database migrations, the GraphQL API, Kafka event processing and ordering, crash recovery of the outbox, database network resilience, and the operational endpoints.
 
 The service also exposes **health and Prometheus metrics** through Spring Boot Actuator, with only the health and
 scrape endpoints available over HTTP.
 
-Every test except the `KafkaConfigTest` unit test starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 29 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-312, database TC-401 to TC-406, operations and performance TC-501 to TC-505.
+Every test except the unit tests (`KafkaConfigTest`, `PaymentDecisionTest`) starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 36 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-318, database TC-401 to TC-406, operations and performance TC-501 to TC-505, network resilience TC-601.
 
 ## Local Prometheus, Grafana, and Tempo
 
 The checked-in observability stack scrapes the running service every 15 seconds, stores traces in Tempo, and
 provisions a Grafana dashboard for payment and outbox outcomes, delivery and recovery failures, dead-letter activity,
-published outbox cleanup, payment consumer lag, and HTTP request rate. Spring Boot records HTTP spans and propagates trace context through observed Kafka producer and
+published outbox cleanup, payment consumer lag, open payment conflicts, and HTTP request rate. Spring Boot records HTTP spans and propagates trace context through observed Kafka producer and
 consumer operations. Prometheus, Grafana, and Tempo ports bind to localhost only. The container images are pinned in
 `compose.observability.yml`.
 
@@ -60,7 +62,7 @@ Prometheus is available at [localhost:9090](http://localhost:9090); check **Stat
 
 Prometheus also evaluates the rules in `observability/prometheus/rules/order-service.yml`. Check
 [Alerts](http://localhost:9090/alerts) for service availability, dead-lettered payments, recovery publish failures,
-an outbox event waiting longer than one minute, and a payment consumer more than 100 events behind for five minutes;
+open payment conflicts, an outbox event waiting longer than one minute, and a payment consumer more than 100 events behind for five minutes;
 [Rules](http://localhost:9090/rules) shows their evaluation state. The rules have unit tests in
 `observability/prometheus/tests`, which CI runs with `promtool` (each alert fires when it should and stays quiet
 otherwise). Alert notifications are not configured in this local stack. Stop the stack with:
@@ -111,6 +113,9 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 | Broken JSON | straight to `payments.completed.DLT`, no retries; later events for the same order still processed | `tc307_brokenJsonGoesToTheDeadLetterTopicAndDoesNotBlockLaterEvents` |
 | Required field missing | straight to the dead-letter topic | `tc308_anEventWithoutRequiredFieldsGoesToTheDeadLetterTopic` |
 | Unknown order (maybe not committed yet) | retried, then dead-lettered; nothing marked as processed, so a replay can still work | `tc309_anEventForAnUnknownOrderIsRetriedThenDeadLettered` |
+| A successful payment for a cancelled order | the order stays cancelled; the conflict is recorded and raises an alert, because the customer was charged | `tc313_aSuccessfulPaymentForACancelledOrderIsFlagged` |
+| An older event arrives after a newer one (a replayed dead letter) | recognised by its `version` and left out | `tc314_anOlderFailureArrivingAfterASuccessIsStale`, `tc315_aReplayedDeadLetterCannotUndoANewerPayment` |
+| Contradicting events without a version | flagged, because which one is newer is unknown | `tc316_contradictingEventsWithoutAVersionAreFlagged` |
 | Order placed | order and `OrderPlaced` outbox row commit together; the relay publishes it keyed by order id | `tc301_placingAnOrderPublishesOrderPlacedKeyedByTheOrderId`, `tc302_rollingBackAnOrderAlsoRollsBackItsOutboxEvent` |
 
 ## What the tests found
@@ -122,6 +127,11 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
   still passed, because the event still ends up in the dead-letter topic, just a second later. `KafkaConfigTest` now
   checks the retry rules directly. A second mutation (removing the duplicate check) was caught by
   `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
+- **A lost payment.** When `FAILED` arrived first and `SUCCEEDED` second, the order was cancelled and the successful
+  payment ignored with a log line: a customer charged for nothing, and nobody told. Payment events now carry a version,
+  and a contradiction is recorded and raises an alert ([docs/payment-conflicts.md](docs/payment-conflicts.md)).
+- **A race on the order row.** Two events for one order on different partitions could both read `PLACED`, and the later
+  write won. `tc317_aConcurrentDecisionIsNotOverwritten` holds the row in an open transaction to prove the lock.
 - **GraphQL null propagation.** `placeOrder` returns `Order!`; when it fails, the whole `data` becomes null, not just
   the field. The test asserts exactly that.
 
@@ -137,8 +147,9 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 
 The service exposes `/actuator/health` for a basic availability check and `/actuator/prometheus` for scraping. The
 Prometheus registry exports standard JVM and HTTP server measurements, plus the bounded
-`orders.payment.events` counter with outcomes `paid`, `cancelled`, `duplicate`, `ignored`, `delivery_failed`,
-`dead_lettered` and `recovery_failed`. Outbox metrics report pending event count, oldest pending event age, successful
+`orders.payment.events` counter with outcomes `paid`, `cancelled`, `duplicate`, `ignored`, `stale`, `conflict`,
+`delivery_failed`, `dead_lettered` and `recovery_failed`. The gauge `orders.payment.conflicts.open` counts the conflicts
+nobody has resolved yet. Outbox metrics report pending event count, oldest pending event age, successful
 publishes, failed relay attempts, and rows removed by retention. They never tag a metric with a customer, order id or
 event id, so traffic cannot create unbounded time series. Integration tests also prove a dead-lettered payment can be
 replayed after its order becomes available; [docs/dead-letter-replay.md](docs/dead-letter-replay.md) is the procedure
@@ -163,7 +174,7 @@ Needs Java 21 or later and Docker Desktop.
 
 ```
 cd /d D:\Data\Work\portfolio-projects\integration-testing-testcontainers
-mvnw.cmd verify                       all 31 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
+mvnw.cmd verify                       all 51 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
 mvnw.cmd test -Dtest=PaymentEventsTest
 mvnw.cmd verify -Pperformance         only the consumer throughput and rebalancing tests (a few minutes)
 mvnw.cmd spring-boot:test-run         the service with the same containers; GraphiQL at http://localhost:8080/graphiql
@@ -174,8 +185,8 @@ mvnw.cmd spring-boot:test-run         the service with the same containers; Grap
 ```
 src/main/java/com/niranjankagri/orders/
   order/      Order, OrderRepository, OrderService, OrderGraphQlController, PlaceOrderInput, GraphQlErrors
-  events/     Topics, OrderPlaced, PaymentCompleted, OutboxEventStore, OrderOutboxRelay, PaymentListener, KafkaConfig,
-              ConsumerLagMetrics
+  events/     Topics, OrderPlaced, PaymentCompleted, OutboxEventStore, OrderOutboxRelay, PaymentListener,
+              PaymentDecision, PaymentConflicts, KafkaConfig, ConsumerLagMetrics
 src/main/resources/
   graphql/schema.graphqls    db/migration/V1__create_orders.sql    application.properties
 observability/

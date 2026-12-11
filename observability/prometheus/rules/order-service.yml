@@ -29,6 +29,17 @@ groups:
           summary: Kafka failed to publish a recovered payment event
           description: At least one dead-letter recovery publish failed in the last five minutes.
 
+      # A gauge read from the database: it stays up until a person resolves the conflict. max(), because every
+      # instance reports the same table.
+      - alert: PaymentConflictOpen
+        expr: max(orders_payment_conflicts_open) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: A payment result contradicts its order
+          description: For example a customer was charged for a cancelled order. See docs/payment-conflicts.md.
+
       - alert: OrderOutboxStalled
         expr: orders_outbox_oldest_pending_seconds > 60
         for: 2m

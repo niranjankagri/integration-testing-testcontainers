@@ -433,6 +433,54 @@
       "title": "Payment consumer lag",
       "type": "timeseries",
       "description": "Payment events the consumer group has not committed yet (log-end offset minus committed offset). Rises while the listener is stuck."
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max(orders_payment_conflicts_open)",
+          "legendFormat": "Open conflicts",
+          "range": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Open payment conflicts",
+      "type": "timeseries"
     }
   ],
   "refresh": "30s",

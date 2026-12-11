@@ -165,7 +165,7 @@ class PaymentConsumerPerformanceTest {
                 ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class,
                 ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class))) {
             for (long order : orders) {
-                String payment = json.writeValueAsString(new PaymentCompleted(UUID.randomUUID(), order, Result.SUCCEEDED));
+                String payment = json.writeValueAsString(new PaymentCompleted(UUID.randomUUID(), order, Result.SUCCEEDED, 1L));
                 producer.send(new ProducerRecord<>(Topics.PAYMENTS_COMPLETED, Long.toString(order), payment));
             }
             producer.flush();
@@ -181,7 +181,7 @@ class PaymentConsumerPerformanceTest {
                 ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class))) {
             for (int i = 0; i < orders.size(); i++) {
                 long order = orders.get(i);
-                String payment = json.writeValueAsString(new PaymentCompleted(UUID.randomUUID(), order, Result.SUCCEEDED));
+                String payment = json.writeValueAsString(new PaymentCompleted(UUID.randomUUID(), order, Result.SUCCEEDED, 1L));
                 producer.send(new ProducerRecord<>(Topics.PAYMENTS_COMPLETED, Long.toString(order), payment));
                 if ((i + 1) % slice == 0) {
                     producer.flush();

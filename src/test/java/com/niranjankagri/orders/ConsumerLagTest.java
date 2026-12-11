@@ -64,7 +64,7 @@ class ConsumerLagTest {
         try {
             await().atMost(TIMEOUT).until(container::isContainerPaused);
             for (Order order : placed) {
-                PaymentCompleted payment = new PaymentCompleted(UUID.randomUUID(), order.id(), Result.SUCCEEDED);
+                PaymentCompleted payment = new PaymentCompleted(UUID.randomUUID(), order.id(), Result.SUCCEEDED, 1L);
                 kafka.send(Topics.PAYMENTS_COMPLETED, String.valueOf(order.id()), json.writeValueAsString(payment))
                         .get();
             }

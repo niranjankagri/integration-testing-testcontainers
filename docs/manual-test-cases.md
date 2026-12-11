@@ -9,12 +9,12 @@ so a failure in the report leads straight to the case below, and one case runs w
 | ID range | Area | Automated in |
 |---|---|---|
 | TC-201 to TC-206 | GraphQL API | `OrderGraphQlApiTest` |
-| TC-301 to TC-312 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest` |
+| TC-301 to TC-318 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest` |
 | TC-401 to TC-406 | Database: migrations, constraints, outbox store | `DatabaseMigrationTest` |
 | TC-501 to TC-505 | Operations: health, metrics, consumer performance | `ObservabilityEndpointTest`, `PaymentConsumerPerformanceTest` (tag `performance`) |
 | TC-601 | Database network resilience: latency, connection loss and recovery | `DatabaseResilienceTest` |
 
-Not listed: `KafkaConfigTest`, a unit test of which failures are retried.
+Not listed: the unit tests `KafkaConfigTest` (which failures are retried) and `PaymentDecisionTest` (payment rules).
 
 ## Setup
 
@@ -24,7 +24,8 @@ Not listed: `KafkaConfigTest`, a unit test of which failures are retried.
 - Kafka tools: `kafka-console-producer` / `kafka-console-consumer` in the Kafka container
   (`docker exec`), topics `orders.placed`, `payments.completed`, `payments.completed.DLT`.
   Payment event: `{"eventId":"<uuid>","orderId":<id>,"result":"SUCCEEDED"}` (or `FAILED`), key = order id.
-- SQL: `psql` in the PostgreSQL container; tables `orders`, `outbox_events`, `processed_events`.
+  Optional `"version":<n>`: 1, 2, 3, ... per order.
+- SQL: `psql` in the PostgreSQL container; tables `orders`, `outbox_events`, `processed_events`, `payment_conflicts`.
 - Place an order: `mutation { placeOrder(input: {customer: "c-1", sku: "SKU-COFFEE", quantity: 2}) { id status } }`.
 
 ## Summary
@@ -49,6 +50,12 @@ Not listed: `KafkaConfigTest`, a unit test of which failures are retried.
 | TC-310 | A dead-lettered payment can be replayed once its order exists | Events / Operations | Medium |
 | TC-311 | After a relay crash, a restarted instance republishes the event | Events / Resilience | High |
 | TC-312 | The consumer-lag gauge counts waiting payments and returns to 0 | Events / Monitoring | Medium |
+| TC-313 | A successful payment for a cancelled order is flagged | Events / Ordering | High |
+| TC-314 | An older failure arriving after a success is stale | Events / Ordering | High |
+| TC-315 | A replayed dead letter cannot undo a newer payment | Events / Ordering | High |
+| TC-316 | Contradicting events without a version are flagged | Events / Compatibility | Medium |
+| TC-317 | A concurrent decision is not overwritten | Events / Concurrency | High |
+| TC-318 | An invalid version goes to the dead-letter topic | Events / Negative | Medium |
 | TC-401 | All database migrations are applied | Database | High |
 | TC-402 | The database refuses a quantity outside 1-10 | Database | Medium |
 | TC-403 | The database refuses an unknown status | Database | Medium |
@@ -106,7 +113,7 @@ Use a new customer name per case, so other data cannot interfere.
 |---|---|---|
 | 1 | `{ order(id: "1") { id price } }` | A validation error naming `price` |
 
-## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`)
+## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`)
 
 ### TC-301 Placing an order publishes OrderPlaced keyed by the order id
 
@@ -192,6 +199,49 @@ injects the crash).
 |---|---|---|
 | 1 | Stop the payment listener (or the consumer); send 3 payment events | `orders_payment_consumer_lag` on `/actuator/prometheus` shows `3` |
 | 2 | Start it again | The orders are updated; the gauge returns to `0` |
+
+### TC-313 A successful payment for a cancelled order is flagged
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send FAILED with version 1 | The order becomes `CANCELLED` |
+| 2 | Send SUCCEEDED with version 2 and a new event id | The order stays `CANCELLED`; one row in `payment_conflicts` with `resolved_at` empty; conflict metric + 1 |
+
+### TC-314 An older failure arriving after a success is stale
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send SUCCEEDED with version 2 | The order becomes `PAID` |
+| 2 | Send FAILED with version 1 | The order stays `PAID`; stale metric + 1; no row in `payment_conflicts` |
+
+### TC-315 A replayed dead letter cannot undo a newer payment
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Send FAILED, version 1, for an order that does not exist yet | Dead-lettered ("No order ...") |
+| 2 | Insert that order (status PLACED); send SUCCEEDED, version 2 | The order becomes `PAID` |
+| 3 | Copy the DLT record back to `payments.completed` | The order stays `PAID`; stale metric + 1; no row in `payment_conflicts` |
+
+### TC-316 Contradicting events without a version are flagged
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send SUCCEEDED without a version | The order becomes `PAID` |
+| 2 | Send FAILED without a version | The order stays `PAID`; one row in `payment_conflicts` |
+
+### TC-317 A concurrent decision is not overwritten
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; in `psql`: `BEGIN; UPDATE orders SET status = 'CANCELLED' WHERE id = <id>;` (no commit) | Row locked |
+| 2 | Send SUCCEEDED with version 2 | The listener waits for the row |
+| 3 | `COMMIT;` | The order stays `CANCELLED`; one row in `payment_conflicts` |
+
+### TC-318 An invalid version goes to the dead-letter topic
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order; send SUCCEEDED with version 0 | On the DLT at once, "version must be 1 or more"; the order stays `PLACED` |
 
 ## Database (`DatabaseMigrationTest`)
 
