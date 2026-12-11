@@ -76,6 +76,10 @@ without changing the application connection or interrupting other integration te
   JSON library alone turns the number 0 into `SUCCEEDED`. See [event-schemas.md](event-schemas.md).
 - **Dead-letter topic:** after the retries the record goes to `payments.completed.DLT` with headers naming the
   exception and its cause, and the partition moves on: one poison message cannot block the others.
+- **A dead letter is larger than its event:** Spring Kafka adds headers about the failure. So the topic and the producer
+  allow 2 MiB, and error messages quote at most 500 characters. Before, one invalid event of 400 KB blocked its partition.
+- **Replay tool:** part of the jar, so it checks events with the service's own schema, and not an HTTP endpoint, which
+  would need a login. See [dead-letter-replay.md](dead-letter-replay.md).
 - **Explicit names:** the dead-letter topic is named in code. The default changed between Spring Kafka versions
   (`.DLT` before 4.0, `-dlt` since), which the tests caught.
 - **State rules:** a payment result only changes a `PLACED` order. For a decided order, a result that agrees is ignored,
@@ -109,6 +113,10 @@ Mutation checks, run by hand:
 | Do not enforce the payment schema | caught by `tc326` and `EventSchemasTest` |
 | Make a new payment field required, drop a payment result, or stop sending an order field | each caught by `EventSchemasTest` |
 | Leave auto-commit on in the reconciliation | **not caught** at first: the test's partition had no committed offset, so the check never read it; `tc322` now creates that case and catches it |
+| Quote the whole event in the error message, or leave the dead-letter topic or the producer at Kafka's size limit | each caught by `tc334`; the producer limit only after the test event was made as large as Kafka allows |
+| Leave the dead-letter retention at the default, or do not apply it to an existing topic | caught by `tc333` |
+| Replay without the key, or replay an event that would fail again | caught by `tc328` and `tc329` |
+| Start the failure counters without a value | caught by `KafkaConfigTest` |
 | Ignore the dead-letter topic in the reconciliation | caught by `tc321` |
 | Treat waiting events as finished | caught by `tc322` |
 | Count a failed reconciliation as a success | caught by `PaymentReconciliationTest` |

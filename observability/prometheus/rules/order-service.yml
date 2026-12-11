@@ -11,8 +11,15 @@ groups:
           summary: Order service metrics endpoint is unavailable
           description: Prometheus has not scraped the order service successfully for one minute.
 
+      # increase() compares samples, so it cannot see a failure that a new instance counted before its first scrape.
+      # The second half finds that: a counter above 0 that did not exist five minutes ago.
       - alert: PaymentDeadLettered
-        expr: increase(orders_payment_events_total{outcome="dead_lettered"}[5m]) > 0
+        expr: |
+          increase(orders_payment_events_total{outcome="dead_lettered"}[5m]) > 0
+          or (
+            orders_payment_events_total{outcome="dead_lettered"} > 0
+            unless orders_payment_events_total{outcome="dead_lettered"} offset 5m
+          )
         for: 1m
         labels:
           severity: warning
@@ -21,7 +28,12 @@ groups:
           description: At least one payment event was dead-lettered in the last five minutes.
 
       - alert: PaymentRecoveryFailed
-        expr: increase(orders_payment_events_total{outcome="recovery_failed"}[5m]) > 0
+        expr: |
+          increase(orders_payment_events_total{outcome="recovery_failed"}[5m]) > 0
+          or (
+            orders_payment_events_total{outcome="recovery_failed"} > 0
+            unless orders_payment_events_total{outcome="recovery_failed"} offset 5m
+          )
         for: 1m
         labels:
           severity: critical

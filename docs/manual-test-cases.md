@@ -9,7 +9,7 @@ so a failure in the report leads straight to the case below, and one case runs w
 | ID range | Area | Automated in |
 |---|---|---|
 | TC-201 to TC-206 | GraphQL API | `OrderGraphQlApiTest` |
-| TC-301 to TC-326 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events, schemas | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest` |
+| TC-301 to TC-334 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events, schemas, dead letters and replay | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest` |
 | TC-401 to TC-406 | Database: migrations, constraints, outbox store | `DatabaseMigrationTest` |
 | TC-501 to TC-505 | Operations: health, metrics, consumer performance | `ObservabilityEndpointTest`, `PaymentConsumerPerformanceTest` (tag `performance`) |
 | TC-601 | Database network resilience: latency, connection loss and recovery | `DatabaseResilienceTest` |
@@ -65,6 +65,14 @@ Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `Paym
 | TC-324 | Unknown fields in a payment event are ignored | Events / Compatibility | High |
 | TC-325 | A new payment result is dead-lettered and not recorded | Events / Compatibility | High |
 | TC-326 | A wrongly typed payment pays nothing | Events / Negative | High |
+| TC-327 | The list shows where and why an event failed | Events / Operations | High |
+| TC-328 | A replayed payment pays its order once | Events / Operations | High |
+| TC-329 | A replay is refused if an event would fail again | Events / Operations | High |
+| TC-330 | A wrong position is refused | Events / Negative | Medium |
+| TC-331 | An event is not lost while the dead-letter topic refuses it | Events / Resilience | High |
+| TC-332 | An empty message is dead-lettered without a retry | Events / Negative | Medium |
+| TC-333 | Dead letters are kept for 30 days | Events / Operations | Medium |
+| TC-334 | A large invalid event does not block its partition | Events / Resilience | High |
 | TC-401 | All database migrations are applied | Database | High |
 | TC-402 | The database refuses a quantity outside 1-10 | Database | Medium |
 | TC-403 | The database refuses an unknown status | Database | Medium |
@@ -122,7 +130,7 @@ Use a new customer name per case, so other data cannot interfere.
 |---|---|---|
 | 1 | `{ order(id: "1") { id price } }` | A validation error naming `price` |
 
-## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`)
+## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest`)
 
 ### TC-301 Placing an order publishes OrderPlaced keyed by the order id
 
@@ -307,6 +315,57 @@ Set `ORDERS_PAYMENT_RECONCILIATION_INTERVAL_MS=10000` to see the result quickly.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Place an order; send, one at a time: `"result": 0`, `"result": "0"`, `"orderId": <id>.7`, `"orderId": "<id>"`, and `"result": "FAILED", "result": "SUCCEEDED"` | Each goes to the DLT; the order stays `PLACED` |
+
+### TC-327 The list shows where and why an event failed
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Send SUCCEEDED for an order that does not exist; run `dead-letters client.properties list` | The event with its position, `No order <id>` and the original JSON |
+
+### TC-328 A replayed payment pays its order once
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Insert the order of TC-327 (status PLACED); run `dead-letters client.properties replay <position>` | Exit code 0; the order becomes `PAID` |
+| 2 | Run the same replay again | The order stays `PAID`; the `duplicate` metric rises by 1 |
+
+### TC-329 A replay is refused if an event would fail again
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Dead-letter a valid event and one with the result `REFUNDED`; replay both in one call | Exit code 1, "Nothing was replayed"; no new record on `payments.completed` |
+
+### TC-330 A wrong position is refused
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Replay `0:999999999`, then `99:0` | Exit code 1 each time |
+| 2 | Replay `0`, `a:b`, then `0:-1` | The usage and exit code 2 each time |
+
+### TC-331 An event is not lost while the dead-letter topic refuses it
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Set `max.message.bytes=1` on `payments.completed.DLT`; send broken JSON, then SUCCEEDED, for one order | `recovery_failed` rises; the lag is 2; the order stays `PLACED` |
+| 2 | Set it back to `2097152` | The broken event is on the DLT; the order becomes `PAID` |
+
+### TC-332 An empty message is dead-lettered without a retry
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Send a message without a value, an empty one, and one of spaces | Each is on the DLT; `delivery_failed` rises by 1 each time |
+
+### TC-333 Dead letters are kept for 30 days
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Delete `retention.ms` from `payments.completed.DLT`; restart the service | `retention.ms` is `2592000000` |
+
+### TC-334 A large invalid event does not block its partition
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Send an invalid event of 400 KB, then one of 1,048,000 bytes; after each, SUCCEEDED for a new order with the same key as the large event | The orders become `PAID` |
 
 ## Database (`DatabaseMigrationTest`)
 
