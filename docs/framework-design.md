@@ -73,7 +73,13 @@ without changing the application connection or interrupting other integration te
   exception and its cause, and the partition moves on: one poison message cannot block the others.
 - **Explicit names:** the dead-letter topic is named in code. The default changed between Spring Kafka versions
   (`.DLT` before 4.0, `-dlt` since), which the tests caught.
-- **State rules:** a payment result only applies to a `PLACED` order; anything else is logged and ignored.
+- **State rules:** a payment result only changes a `PLACED` order. For a decided order, a result that agrees is ignored,
+  an older one (by `version`) is stale, and one that contradicts the order is recorded for a person and raises an alert:
+  ignoring a successful payment for a cancelled order would hide that the customer was charged.
+- **Version, not arrival order:** Kafka orders one partition only, and a replayed dead letter arrives late. Events
+  without a version are still accepted, so the payment service can add it later.
+- **Row lock:** the listener reads the order with `SELECT ... FOR UPDATE`, so two handlers cannot both decide on the
+  same old status.
 
 ## 8. GraphQL testing
 
@@ -87,12 +93,15 @@ without changing the application connection or interrupting other integration te
 
 ## 9. Proving the tests
 
-Two mutation checks, run by hand:
+Mutation checks, run by hand:
 
 | Mutation | Result |
 |---|---|
 | Remove the duplicate check in `PaymentListener` | caught by `tc306_aRedeliveredEventIsAppliedOnlyOnce` |
 | Retry broken JSON and invalid events (remove `addNotRetryableExceptions`) | **not caught** by the container tests (the event still reaches the dead-letter topic, a second later); `KafkaConfigTest` was added and now catches it |
+| Read the order without the row lock | caught by `tc317_aConcurrentDecisionIsNotOverwritten` |
+| Treat stale events as conflicts | caught by `tc314`, `tc315` and `PaymentDecisionTest` |
+| Count a conflict but do not record it | caught by `tc313`, `tc316` and `tc317` |
 
 ## 10. CI
 

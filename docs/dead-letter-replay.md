@@ -65,8 +65,9 @@ append-only log, so keep a note of the offsets you replayed.
 - No new record with that event id appeared in the dead-letter topic.
 
 Replaying is safe to repeat: the listener records each event id in `processed_events` in the same transaction as the
-order change, so a second replay of the same event is skipped and counted as `duplicate`. An event for an order that is
-no longer `PLACED` is ignored (counted as `ignored`), so a stale payment cannot overwrite a newer decision.
+order change, so a second replay of the same event is skipped and counted as `duplicate`. A replayed event never changes
+an order that is no longer `PLACED`: it is counted as `ignored` or `stale`, or recorded for a person if it contradicts
+the order ([payment-conflicts.md](payment-conflicts.md)).
 
 ## How this is tested
 

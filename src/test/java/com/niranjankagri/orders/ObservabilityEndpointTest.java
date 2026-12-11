@@ -42,7 +42,8 @@ class ObservabilityEndpointTest {
                 .contains("# TYPE orders_outbox_published_total counter")
                 .contains("# TYPE orders_outbox_publish_failures_total counter")
                 .contains("# TYPE orders_outbox_cleaned_total counter")
-                .contains("# TYPE orders_payment_consumer_lag gauge");
+                .contains("# TYPE orders_payment_consumer_lag gauge")
+                .contains("# TYPE orders_payment_conflicts_open gauge");
     }
 
     /** Operational endpoints with application details are not exposed over HTTP. */

@@ -57,6 +57,29 @@ tests:
               summary: An order event has been waiting in the outbox for over one minute
               description: Check Kafka availability and the order service outbox relay logs.
 
+  # Two instances report the same open conflict: one alert, quiet while there is none, gone once it is resolved.
+  - interval: 1m
+    input_series:
+      - series: 'orders_payment_conflicts_open{job="order-service", instance="one:8080"}'
+        values: '0 0 1x8 0x10'
+      - series: 'orders_payment_conflicts_open{job="order-service", instance="two:8080"}'
+        values: '0 0 1x8 0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaymentConflictOpen
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: PaymentConflictOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: A payment result contradicts its order
+              description: For example a customer was charged for a cancelled order. See docs/payment-conflicts.md.
+      - eval_time: 15m
+        alertname: PaymentConflictOpen
+        exp_alerts: []
+
   # A dead-lettered payment raises the alert after one minute.
   - interval: 1m
     input_series:

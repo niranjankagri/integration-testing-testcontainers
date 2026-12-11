@@ -60,7 +60,7 @@ class PaymentEventsTest {
     void tc304_successfulPaymentMarksTheOrderPaid() {
         double before = paymentEventCount("paid");
         Order order = newOrder();
-        sendPayment(new PaymentCompleted(UUID.randomUUID(), order.id(), Result.SUCCEEDED));
+        sendPayment(new PaymentCompleted(UUID.randomUUID(), order.id(), Result.SUCCEEDED, 1L));
         awaitStatus(order, OrderStatus.PAID);
         await().untilAsserted(() -> assertThat(paymentEventCount("paid")).isEqualTo(before + 1));
     }
@@ -69,7 +69,7 @@ class PaymentEventsTest {
     @Test
     void tc305_failedPaymentCancelsTheOrder() {
         Order order = newOrder();
-        sendPayment(new PaymentCompleted(UUID.randomUUID(), order.id(), Result.FAILED));
+        sendPayment(new PaymentCompleted(UUID.randomUUID(), order.id(), Result.FAILED, 1L));
         awaitStatus(order, OrderStatus.CANCELLED);
     }
 
@@ -83,13 +83,13 @@ class PaymentEventsTest {
         UUID eventId = UUID.randomUUID();
         double duplicatesBefore = paymentEventCount("duplicate");
 
-        sendPayment(new PaymentCompleted(eventId, first.id(), Result.FAILED));
+        sendPayment(new PaymentCompleted(eventId, first.id(), Result.FAILED, 1L));
         awaitStatus(first, OrderStatus.CANCELLED);
-        sendPayment(new PaymentCompleted(eventId, second.id(), Result.SUCCEEDED));
+        sendPayment(new PaymentCompleted(eventId, second.id(), Result.SUCCEEDED, 1L));
 
         // Bound the wait with a later event on the same order (same key, same partition, so it is processed after
         // the duplicate): once it is applied, the duplicate has been handled.
-        sendPayment(new PaymentCompleted(UUID.randomUUID(), second.id(), Result.FAILED));
+        sendPayment(new PaymentCompleted(UUID.randomUUID(), second.id(), Result.FAILED, 1L));
         awaitStatus(second, OrderStatus.CANCELLED);
         await().untilAsserted(() -> assertThat(paymentEventCount("duplicate")).isEqualTo(duplicatesBefore + 1));
         Integer applied = jdbc.sql("SELECT count(*) FROM processed_events WHERE event_id = ?")
@@ -114,7 +114,7 @@ class PaymentEventsTest {
             assertThat(header(dead, KafkaHeaders.DLT_EXCEPTION_CAUSE_FQCN)).startsWith("tools.jackson.");
         }
         // A poison message must not stop the partition: the next event for the same order is still processed.
-        sendPayment(new PaymentCompleted(UUID.randomUUID(), order.id(), Result.SUCCEEDED));
+        sendPayment(new PaymentCompleted(UUID.randomUUID(), order.id(), Result.SUCCEEDED, 1L));
         awaitStatus(order, OrderStatus.PAID);
     }
 
@@ -141,7 +141,7 @@ class PaymentEventsTest {
         double failedBefore = paymentEventCount("delivery_failed");
         double deadLetteredBefore = paymentEventCount("dead_lettered");
         try (KafkaProbe dlt = new KafkaProbe(kafkaContainer.getBootstrapServers(), Topics.PAYMENTS_COMPLETED_DLT)) {
-            sendPayment(new PaymentCompleted(eventId, unknown, Result.SUCCEEDED));
+            sendPayment(new PaymentCompleted(eventId, unknown, Result.SUCCEEDED, 1L));
 
             ConsumerRecord<String, String> dead = dlt.awaitRecord(r -> r.value().contains(eventId.toString()));
             assertThat(header(dead, KafkaHeaders.DLT_EXCEPTION_MESSAGE)).contains("No order " + unknown);
@@ -164,7 +164,7 @@ class PaymentEventsTest {
     void tc310_aDeadLetteredPaymentCanBeReplayedWhenItsOrderAppears() {
         long orderId = 9_876_543_210L;
         UUID eventId = UUID.randomUUID();
-        PaymentCompleted payment = new PaymentCompleted(eventId, orderId, Result.SUCCEEDED);
+        PaymentCompleted payment = new PaymentCompleted(eventId, orderId, Result.SUCCEEDED, 1L);
         String payload = json.writeValueAsString(payment);
 
         try (KafkaProbe dlt = new KafkaProbe(kafkaContainer.getBootstrapServers(), Topics.PAYMENTS_COMPLETED_DLT)) {
