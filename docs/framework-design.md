@@ -69,6 +69,9 @@ without changing the application connection or interrupting other integration te
   is skipped; if processing fails, the mark rolls back with it, so a retry or a later replay still works.
 - **Retries:** an unknown order is retried twice (500 ms apart), because the event may have overtaken the order's
   commit. Broken JSON and incomplete events are not retried: retrying cannot fix them.
+- **Missing events:** an order waiting over 15 minutes is overdue, and every hour reconciliation compares the events Kafka
+  calls finished with `processed_events` and the dead-letter topic. Lag cannot show a skipped event; the comparison can.
+- **The check must not cause the loss:** it reads with auto-commit off, because it uses the service's consumer group.
 - **Dead-letter topic:** after the retries the record goes to `payments.completed.DLT` with headers naming the
   exception and its cause, and the partition moves on: one poison message cannot block the others.
 - **Explicit names:** the dead-letter topic is named in code. The default changed between Spring Kafka versions
@@ -101,6 +104,10 @@ Mutation checks, run by hand:
 | Retry broken JSON and invalid events (remove `addNotRetryableExceptions`) | **not caught** by the container tests (the event still reaches the dead-letter topic, a second later); `KafkaConfigTest` was added and now catches it |
 | Read the order without the row lock | caught by `tc317_aConcurrentDecisionIsNotOverwritten` |
 | Treat stale events as conflicts | caught by `tc314`, `tc315` and `PaymentDecisionTest` |
+| Leave auto-commit on in the reconciliation | **not caught** at first: the test's partition had no committed offset, so the check never read it; `tc322` now creates that case and catches it |
+| Ignore the dead-letter topic in the reconciliation | caught by `tc321` |
+| Treat waiting events as finished | caught by `tc322` |
+| Count a failed reconciliation as a success | caught by `PaymentReconciliationTest` |
 | Count a conflict but do not record it | caught by `tc313`, `tc316` and `tc317` |
 
 ## 10. CI

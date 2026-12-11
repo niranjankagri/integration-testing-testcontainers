@@ -40,6 +40,34 @@ groups:
           summary: A payment result contradicts its order
           description: For example a customer was charged for a cancelled order. See docs/payment-conflicts.md.
 
+      - alert: PaymentOverdue
+        expr: max(orders_payment_overdue) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: An order has waited too long for its payment result
+          description: The payment event may be missing. See docs/missing-payment-events.md.
+
+      - alert: PaymentEventsMissing
+        expr: max(orders_payment_events_missing) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Payment events were lost
+          description: Kafka counts them as done, but the service never processed them. See docs/missing-payment-events.md.
+
+      # The check runs every hour. Without this alert, a check that always fails would look like one that finds nothing.
+      - alert: PaymentReconciliationStalled
+        expr: max(orders_payment_reconciliation_age_seconds) > 7200
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: The check for lost payment events has not succeeded for two hours
+          description: Check the order service logs, Kafka and the database.
+
       - alert: OrderOutboxStalled
         expr: orders_outbox_oldest_pending_seconds > 60
         for: 2m
