@@ -9,12 +9,12 @@ so a failure in the report leads straight to the case below, and one case runs w
 | ID range | Area | Automated in |
 |---|---|---|
 | TC-201 to TC-206 | GraphQL API | `OrderGraphQlApiTest` |
-| TC-301 to TC-337 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events, schemas, dead letters and replay | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest` |
-| TC-401 to TC-406 | Database: migrations, constraints, outbox store | `DatabaseMigrationTest` |
+| TC-301 to TC-340 | Events: OrderPlaced (outbox), payment events, crash recovery, consumer lag, payment ordering, missing events, schemas, dead letters and replay, outbox failures | `OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `OutboxFailureTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest` |
+| TC-401 to TC-407 | Database: migrations, constraints, outbox store | `DatabaseMigrationTest` |
 | TC-501 to TC-505 | Operations: health, metrics, consumer performance | `ObservabilityEndpointTest`, `PaymentConsumerPerformanceTest` (tag `performance`) |
 | TC-601 | Database network resilience: latency, connection loss and recovery | `DatabaseResilienceTest` |
 
-Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `PaymentDecisionTest` (payment rules),
+Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `OrderOutboxRelayTest` (which send failures park an outbox event), `PaymentDecisionTest` (payment rules),
 `PaymentReconciliationTest` (a failing reconciliation), `EventSchemasTest` and `SchemaCompatibilityTest` (event schemas).
 
 ## Setup
@@ -76,12 +76,16 @@ Not listed: the unit tests `KafkaConfigTest` (which failures are retried), `Paym
 | TC-335 | A second successful payment is flagged | Events / Ordering | High |
 | TC-336 | The same payment reported again is ignored | Events / Ordering | Medium |
 | TC-337 | An older success for a cancelled order is flagged | Events / Ordering | High |
+| TC-338 | An outbox event Kafka can never accept is parked and does not hold back other orders | Events / Outbox | High |
+| TC-339 | A parked event holds back only its own order until it is requeued | Events / Outbox | High |
+| TC-340 | Orders placed while Kafka is down are kept and their events go out in order afterwards | Events / Outbox / Resilience | High |
 | TC-401 | All database migrations are applied | Database | High |
 | TC-402 | The database refuses a quantity outside 1-10 | Database | Medium |
 | TC-403 | The database refuses an unknown status | Database | Medium |
 | TC-404 | A processed event id can be stored only once | Database / Idempotency | High |
 | TC-405 | Outbox claims are exclusive, recoverable and ordered per order | Database / Concurrency | High |
 | TC-406 | Outbox retention deletes only old published rows | Database | Medium |
+| TC-407 | The database refuses contradictory parked outbox rows | Database | Medium |
 | TC-501 | Health endpoint reports the application status | Operations | High |
 | TC-502 | Prometheus endpoint exports metrics | Operations | Medium |
 | TC-503 | The environment endpoint is not exposed | Operations / Security | High |
@@ -133,7 +137,7 @@ Use a new customer name per case, so other data cannot interfere.
 |---|---|---|
 | 1 | `{ order(id: "1") { id price } }` | A validation error naming `price` |
 
-## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest`)
+## Events (`OrderPlacedEventTest`, `PaymentEventsTest`, `OutboxCrashRecoveryTest`, `OutboxFailureTest`, `ConsumerLagTest`, `PaymentOrderingTest`, `MissingPaymentEventsTest`, `EventContractTest`, `DeadLetterReplayTest`, `DeadLetterTest`)
 
 ### TC-301 Placing an order publishes OrderPlaced keyed by the order id
 
@@ -389,13 +393,37 @@ Set `ORDERS_PAYMENT_RECONCILIATION_INTERVAL_MS=10000` to see the result quickly.
 |---|---|---|
 | 1 | Place an order; send FAILED with version 2, then SUCCEEDED with version 1 | The order stays `CANCELLED`; one row in `payment_conflicts` |
 
+### TC-338 An outbox event Kafka can never accept is parked and does not hold back other orders
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Insert an outbox row with a 2.5 MB payload (over the producer's 2 MiB `max.request.size`):<br>`INSERT INTO outbox_events (event_id, aggregate_id, topic, payload) VALUES (gen_random_uuid(), 999999, 'orders.placed', repeat('x', 2500000));` | Within a second the row has `parked_at` and a `last_error` with `RecordTooLargeException`; it is not claimed |
+| 2 | Place an order | Its `OrderPlaced` reaches `orders.placed` |
+| 3 | Read `/actuator/prometheus` | `orders_outbox_parked 1`, `orders_outbox_parked_events_total 1`, `orders_outbox_pending 0`, `orders_outbox_publish_failures_total` unchanged; alert `OrderOutboxEventParked` fires |
+
+### TC-339 A parked event holds back only its own order until it is requeued
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Insert a 2.5 MB outbox row for aggregate 888888, then a small one (`{"step":2}`) for the same aggregate | The first is parked; the second stays pending, not parked |
+| 2 | Place another order | Its event is published; the second row of 888888 is still unpublished |
+| 3 | Set the first row's payload to `{"step":1}`, then requeue it (`UPDATE outbox_events SET parked_at = NULL, last_error = NULL WHERE event_id = '<id>' AND parked_at IS NOT NULL`) | Both rows of 888888 are published, `{"step":1}` before `{"step":2}`; running the requeue again changes 0 rows |
+
+### TC-340 Orders placed while Kafka is down are kept and their events go out in order afterwards
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Place an order | Its event is published (the producer now knows the topic) |
+| 2 | `docker pause` the Kafka container; place three orders | All three are accepted; `orders_outbox_pending 3`; `orders_outbox_publish_failures_total` rises; `orders_outbox_parked 0` |
+| 3 | `docker unpause` Kafka | Within a minute `orders_outbox_pending 0`; the three events are on `orders.placed`; their `published_at` follow the order they were placed in |
+
 ## Database (`DatabaseMigrationTest`)
 
 ### TC-401 All database migrations are applied
 
 | # | Step | Expected result |
 |---|---|---|
-| 1 | `SELECT version, success FROM flyway_schema_history ORDER BY installed_rank` | Versions 1, 2, 3, 4, all successful |
+| 1 | `SELECT version, success FROM flyway_schema_history ORDER BY installed_rank` | Versions 1 to 7, all successful |
 
 ### TC-402 The database refuses a quantity outside 1-10
 
@@ -428,6 +456,12 @@ Set `ORDERS_PAYMENT_RECONCILIATION_INTERVAL_MS=10000` to see the result quickly.
 | # | Step | Expected result |
 |---|---|---|
 | 1 | Outbox rows: published 31 days ago, published 10 days ago, pending since 60 days ago; run the cleanup (retention 30 days) | Only the old published row is deleted; the recent one and the old **pending** one stay |
+
+### TC-407 The database refuses contradictory parked outbox rows
+
+| # | Step | Expected result |
+|---|---|---|
+| 1 | Insert outbox rows that are parked and published, parked and claimed, parked without `last_error`, and with `last_error` but not parked | Each insert fails with a check-constraint violation (`outbox_events_parked_unpublished`, `outbox_events_parked_unclaimed`, `outbox_events_error_only_when_parked`) |
 
 ## Operations and performance (`ObservabilityEndpointTest`, `PaymentConsumerPerformanceTest`)
 

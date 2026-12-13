@@ -260,7 +260,13 @@ The event is written to an outbox table in the same transaction as the change; a
 prevents losing an event on process failure between commit and publish, at the cost of a relay and possible duplicate
 publishes (handled by idempotent consumers).
 
-**In the project:** `OrderPlacedEventTest` verifies publication and transaction rollback behavior.
+Two failures need a decision. When Kafka is down, keep the event pending and retry: orders are still accepted, and
+the events go out in order later. When Kafka refuses one event for good (too large, invalid topic), retrying it
+forever blocks every event behind it, so park it with its error and alert; only that order's later events wait.
+
+**In the project:** `OrderPlacedEventTest` verifies publication and transaction rollback behavior;
+`OutboxFailureTest` pauses Kafka and inserts a 2.5 MB event. It found that one such event stopped every order's
+events, which is now fixed ([outbox-failures.md](outbox-failures.md)).
 
 ### Q34. What if an event arrives before the data it refers to?
 
@@ -280,8 +286,8 @@ refuses edits to a published one ([event-schemas.md](event-schemas.md)). Message
 
 Consumer lag, dead-letter topic size and age, retry rates, processing time, and duplicate rates.
 
-**In the project:** nine Prometheus alerts with their own tests, for example on consumer lag, dead letters, lost events
-and possible double charges.
+**In the project:** ten Prometheus alerts with their own tests, for example on consumer lag, dead letters, lost events,
+possible double charges and a parked outbox event.
 
 ## 3. Testing GraphQL APIs
 

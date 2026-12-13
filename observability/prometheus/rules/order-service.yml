@@ -89,6 +89,14 @@ groups:
           summary: An order event has been waiting in the outbox for over one minute
           description: Check Kafka availability and the order service outbox relay logs.
 
+      - alert: OrderOutboxEventParked
+        expr: max(orders_outbox_parked) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: An order event was parked because Kafka refuses it for good
+          description: Consumers never hear about that order, and its later events wait. Read last_error in outbox_events, fix the cause, then requeue it. See docs/outbox-failures.md.
+
       - alert: PaymentConsumerLagging
         expr: orders_payment_consumer_lag > 100
         for: 5m

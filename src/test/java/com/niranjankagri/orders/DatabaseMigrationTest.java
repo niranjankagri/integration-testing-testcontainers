@@ -36,7 +36,7 @@ class DatabaseMigrationTest {
         List<String> applied = jdbc.sql("SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank")
                 .query(String.class)
                 .list();
-        assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6");
+        assertThat(applied).containsExactly("1", "2", "3", "4", "5", "6", "7");
     }
 
     /** The database itself refuses a quantity of 0 or 11 (check constraint). */
@@ -109,6 +109,28 @@ class DatabaseMigrationTest {
         });
     }
 
+    /**
+     * A parked event is never published or claimed at the same time, and an error belongs to a parked event only:
+     * the database refuses each contradiction, whoever writes it (the relay, a script, an operator's UPDATE).
+     */
+    @Test
+    void tc407_databaseRefusesContradictoryParkedOutboxRows() {
+        assertThatThrownBy(() -> insertOutboxRow("published_at, parked_at, last_error", "now(), now(), 'refused'"))
+                .as("parked and published")
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> insertOutboxRow(
+                        "claim_token, claimed_until, parked_at, last_error",
+                        "gen_random_uuid(), now() + INTERVAL '30 seconds', now(), 'refused'"))
+                .as("parked and claimed")
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> insertOutboxRow("parked_at", "now()"))
+                .as("parked without a reason")
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> insertOutboxRow("last_error", "'refused'"))
+                .as("a reason without being parked")
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
     /** Retention removes only old published rows and leaves old pending events available for delivery. */
     @Test
     void tc406_outboxRetentionDeletesOnlyPublishedRowsPastTheConfiguredAge() {
@@ -157,6 +179,13 @@ class DatabaseMigrationTest {
                         VALUES (?, ?, 'orders.placed', ?, now() - INTERVAL '1 day')
                         """)
                 .params(eventId, aggregateId, payload)
+                .update();
+    }
+
+    /** Inserts an outbox row with extra columns set (each call its own statement, so a refusal saves nothing). */
+    private void insertOutboxRow(String columns, String values) {
+        jdbc.sql("INSERT INTO outbox_events (event_id, aggregate_id, topic, payload, " + columns + ")"
+                        + " VALUES (gen_random_uuid(), 700010, 'orders.placed', 'contradiction', " + values + ")")
                 .update();
     }
 

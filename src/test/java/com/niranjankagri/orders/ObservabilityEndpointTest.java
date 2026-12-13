@@ -42,6 +42,8 @@ class ObservabilityEndpointTest {
                 .contains("# TYPE orders_outbox_published_total counter")
                 .contains("# TYPE orders_outbox_publish_failures_total counter")
                 .contains("# TYPE orders_outbox_cleaned_total counter")
+                .contains("# TYPE orders_outbox_parked gauge")
+                .contains("# TYPE orders_outbox_parked_events_total counter")
                 .contains("# TYPE orders_payment_consumer_lag gauge")
                 .contains("# TYPE orders_payment_conflicts_open gauge")
                 .contains("# TYPE orders_payment_overdue gauge")
