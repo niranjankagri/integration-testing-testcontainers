@@ -10,6 +10,9 @@ import tools.jackson.databind.json.JsonMapper;
 @Repository
 public class OutboxEventStore {
 
+    /** Enough to read the cause; a stack trace is in the log. */
+    static final int MAX_ERROR_LENGTH = 1000;
+
     private final JdbcClient jdbc;
     private final JsonMapper json;
 
@@ -31,13 +34,18 @@ public class OutboxEventStore {
                 .update();
     }
 
-    /** Claims available events without blocking other relay instances; only an aggregate's oldest event is eligible. */
+    /**
+     * Claims available events without blocking other relay instances; only an aggregate's oldest event is eligible.
+     * Parked events are never claimed, but they still count as "earlier" for their own aggregate, so a later event of
+     * that order waits until the parked one is sent.
+     */
     public List<OutboxEvent> claimPending(int limit, UUID claimToken, int leaseSeconds) {
         return jdbc.sql("""
                         WITH candidates AS (
                             SELECT event.event_id
                             FROM outbox_events event
                             WHERE event.published_at IS NULL
+                              AND event.parked_at IS NULL
                               AND (event.claimed_until IS NULL OR event.claimed_until <= now())
                               AND NOT EXISTS (
                                   SELECT 1
@@ -68,19 +76,26 @@ public class OutboxEventStore {
                 .list();
     }
 
-    /** Counts committed events still waiting for the relay. */
+    /** Counts committed events still waiting for the relay; parked events are counted by countParked. */
     public double countPending() {
-        return jdbc.sql("SELECT count(*) FROM outbox_events WHERE published_at IS NULL")
+        return jdbc.sql("SELECT count(*) FROM outbox_events WHERE published_at IS NULL AND parked_at IS NULL")
                 .query(Long.class)
                 .single();
     }
 
-    /** Returns the age of the oldest pending event, or zero when the outbox is clear. */
+    /** Counts parked events: ones Kafka refused for good, waiting for an operator. */
+    public double countParked() {
+        return jdbc.sql("SELECT count(*) FROM outbox_events WHERE parked_at IS NOT NULL")
+                .query(Long.class)
+                .single();
+    }
+
+    /** Returns the age of the oldest pending (not parked) event, or zero when the outbox is clear. */
     public double oldestPendingAgeSeconds() {
         return jdbc.sql("""
                         SELECT COALESCE(EXTRACT(EPOCH FROM now() - MIN(created_at)), 0)
                         FROM outbox_events
-                        WHERE published_at IS NULL
+                        WHERE published_at IS NULL AND parked_at IS NULL
                         """)
                 .query(Double.class)
                 .single();
@@ -116,6 +131,36 @@ public class OutboxEventStore {
                         """)
                 .param("eventId", eventId)
                 .param("claimToken", claimToken)
+                .update() == 1;
+    }
+
+    /**
+     * Parks a claimed event that Kafka refused for good, with the reason. Returns false if this relay no longer owns
+     * the claim (its lease expired and another relay took the event).
+     */
+    public boolean park(UUID eventId, UUID claimToken, String error) {
+        return jdbc.sql("""
+                        UPDATE outbox_events
+                        SET parked_at = now(), last_error = :error, claim_token = NULL, claimed_until = NULL
+                        WHERE event_id = :eventId AND claim_token = :claimToken AND published_at IS NULL
+                        """)
+                .param("eventId", eventId)
+                .param("claimToken", claimToken)
+                .param("error", error.length() > MAX_ERROR_LENGTH ? error.substring(0, MAX_ERROR_LENGTH) : error)
+                .update() == 1;
+    }
+
+    /**
+     * Puts a parked event back in the queue, after an operator fixed the cause; the relay then sends it with its
+     * original event id. Returns false if the event is not parked.
+     */
+    public boolean requeueParked(UUID eventId) {
+        return jdbc.sql("""
+                        UPDATE outbox_events
+                        SET parked_at = NULL, last_error = NULL
+                        WHERE event_id = :eventId AND parked_at IS NOT NULL
+                        """)
+                .param("eventId", eventId)
                 .update() == 1;
     }
 

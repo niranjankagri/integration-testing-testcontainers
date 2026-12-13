@@ -64,6 +64,11 @@ without changing the application connection or interrupting other integration te
   `OutboxCrashRecoveryTest` runs exactly that crash: one service instance sends the event and dies before the mark,
   a second instance started afterwards takes the event over when the claim lease expires, sends it again with the
   same id and marks it published. It uses its own containers, so the shared test context's relay cannot interfere.
+- **Outbox failures:** a send that fails because Kafka is down is retried at the next poll and the event keeps its
+  place. A send Kafka refuses for good (too large, invalid topic) parks the event with its error, so it no longer holds
+  back other orders; its own order's later events still wait. Parking only a fixed list of record errors matters as
+  much as parking at all: parking every failure would move the whole queue aside during an outage.
+  `OutboxFailureTest` covers both with its own containers ([outbox-failures.md](outbox-failures.md)).
 - **Keys:** events are keyed by order id, so all events of one order land in one partition and keep their order.
 - **Idempotency:** the event id goes into `processed_events` in the same transaction as the order change. A duplicate
   is skipped; if processing fails, the mark rolls back with it, so a retry or a later replay still works.

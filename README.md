@@ -18,7 +18,7 @@ somewhere else that breaks these tests; one clone and `mvnw verify` run everythi
 
 | Test class | What it proves | How |
 |---|---|---|
-| `DatabaseMigrationTest` (6) | Flyway migrations run on the real PostgreSQL 18; the database itself rejects bad data; outbox claims recover and retention preserves pending rows | `flyway_schema_history`, check constraints, unique event ids |
+| `DatabaseMigrationTest` (7) | Flyway migrations run on the real PostgreSQL 18; the database itself rejects bad data, including contradictory parked outbox rows; outbox claims recover and retention preserves pending rows | `flyway_schema_history`, check constraints, unique event ids |
 | `OrderGraphQlApiTest` (6) | queries, the mutation, validation errors, schema rejections, data isolation | `HttpGraphQlTester` over real HTTP |
 | `OrderPlacedEventTest` (3) | the order and outbox row commit together; the relay publishes `OrderPlaced` keyed by order id | real PostgreSQL transaction and a probe consumer on Kafka |
 | `PaymentEventsTest` (7) | payment results update orders; duplicates are applied once; dead-lettered events can be replayed after missing orders appear | events sent with `KafkaTemplate`, Awaitility instead of sleeps |
@@ -35,20 +35,22 @@ somewhere else that breaks these tests; one clone and `mvnw verify` run everythi
 | `ObservabilityEndpointTest` (3) | health and Prometheus endpoints work; configuration details are not exposed | real HTTP requests to the random application port |
 | `ConsumerLagTest` (1) | the consumer-lag gauge counts uncommitted payment events while the listener is stopped, and returns to zero after the backlog is processed | the listener container paused and resumed; three payments sent while paused |
 | `OutboxCrashRecoveryTest` (1) | a relay that dies after Kafka acknowledged an event, before the database mark: a restarted instance sends the event again with the same id once the claim lease expires, and marks it published | two service instances one after the other on their own PostgreSQL and Kafka; the crash is an `Error` thrown from `markPublished` |
+| `OutboxFailureTest` (3) | an event Kafka refuses for good is parked and no longer holds back other orders; it still holds back its own order's later events until an operator requeues it; orders placed while Kafka is down are kept and their events go out in order afterwards | its own PostgreSQL and Kafka; a 2.5 MB outbox row; Kafka paused with `docker pause` |
+| `OrderOutboxRelayTest` (3) | which send failures park an event and which are retried | unit test, no containers |
 | `DatabaseResilienceTest` (1) | database calls see injected latency, fail during a network cut, and recover after the proxy is restored | PostgreSQL through Testcontainers Toxiproxy |
 
-**132 tests** cover database migrations, the GraphQL API, Kafka event processing, schemas, ordering, reconciliation, dead letters and replay, crash recovery of the outbox, database network resilience, and the operational endpoints.
+**139 tests** cover database migrations, the GraphQL API, Kafka event processing, schemas, ordering, reconciliation, dead letters and replay, crash recovery and failure handling of the outbox, database network resilience, and the operational endpoints.
 
 The service also exposes **health and Prometheus metrics** through Spring Boot Actuator, with only the health and
 scrape endpoints available over HTTP.
 
-Every test except the unit tests starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 55 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-337, database TC-401 to TC-406, operations and performance TC-501 to TC-505, network resilience TC-601.
+Every test except the unit tests starts with its case ID (`tc306_aRedeliveredEventIsAppliedOnlyOnce`); the 59 cases are written out for a manual run against the running service, with GraphQL queries, Kafka messages and SQL, in [docs/manual-test-cases.md](docs/manual-test-cases.md): API TC-201 to TC-206, events TC-301 to TC-340, database TC-401 to TC-407, operations and performance TC-501 to TC-505, network resilience TC-601.
 
 ## Local Prometheus, Grafana, and Tempo
 
 The checked-in observability stack scrapes the running service every 15 seconds, stores traces in Tempo, and
 provisions a Grafana dashboard for payment and outbox outcomes, delivery and recovery failures, dead-letter activity,
-published outbox cleanup, payment consumer lag, open payment conflicts, missing payment events, and HTTP request rate. Spring Boot records HTTP spans and propagates trace context through observed Kafka producer and
+published outbox cleanup, parked outbox events, payment consumer lag, open payment conflicts, missing payment events, and HTTP request rate. Spring Boot records HTTP spans and propagates trace context through observed Kafka producer and
 consumer operations. Prometheus, Grafana, and Tempo ports bind to localhost only. The container images are pinned in
 `compose.observability.yml`.
 
@@ -69,7 +71,7 @@ Prometheus is available at [localhost:9090](http://localhost:9090); check **Stat
 
 Prometheus also evaluates the rules in `observability/prometheus/rules/order-service.yml`. Check
 [Alerts](http://localhost:9090/alerts) for service availability, dead-lettered payments, recovery publish failures,
-open payment conflicts, overdue and lost payments, an outbox event waiting longer than one minute, and a payment consumer more than 100 events behind for five minutes;
+open payment conflicts, overdue and lost payments, an outbox event waiting longer than one minute, a parked outbox event, and a payment consumer more than 100 events behind for five minutes;
 [Rules](http://localhost:9090/rules) shows their evaluation state. The rules have unit tests in
 `observability/prometheus/tests`, which CI runs with `promtool` (each alert fires when it should and stays quiet
 otherwise). Alert notifications are not configured in this local stack. Stop the stack with:
@@ -131,6 +133,8 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 | The dead-letter topic cannot be written | the event and those behind it wait, and an alert fires; nothing is lost | `tc331_anEventIsNotLostWhileTheDeadLetterTopicRefusesIt` |
 | A very large invalid event | dead-lettered; its partition moves on | `tc334_aLargeInvalidEventDoesNotBlockItsPartition` |
 | Order placed | order and `OrderPlaced` outbox row commit together; the relay publishes it keyed by order id | `tc301_placingAnOrderPublishesOrderPlacedKeyedByTheOrderId`, `tc302_rollingBackAnOrderAlsoRollsBackItsOutboxEvent` |
+| An outbox event Kafka will never accept (too large, invalid topic) | parked with its error and an alert; other orders' events go on; its own order's later events wait until it is fixed and requeued | `tc338_anEventKafkaCanNeverAcceptIsParkedAndDoesNotHoldBackOtherOrders`, `tc339_aParkedEventHoldsBackOnlyItsOwnOrderUntilAnOperatorRequeuesIt` |
+| Kafka down while orders are placed | orders are accepted; their events wait, are retried (never parked) and go out in order once Kafka is back | `tc340_ordersPlacedWhileKafkaIsDownAreKeptAndTheirEventsGoOutInOrderAfterwards` |
 
 ## What the tests found
 
@@ -149,6 +153,10 @@ handled. See `tc306_aRedeliveredEventIsAppliedOnlyOnce`.
 - **One message that stopped all others.** An invalid event of 400 KB blocked its partition for good. The error message
   quoted the event and was copied into the dead letter's headers; the dead letter became too large for its topic, so the
   service tried again forever, and every later payment waited (`tc334`).
+- **One outbox event that stopped every order's events.** The relay released a failed event and stopped, and the
+  next poll took the same oldest event again. An event Kafka can never accept (2.5 MB, over `max.request.size`) was
+  retried twice a second, forever, and no later order's event left the outbox (`tc338`). Such an event is now parked
+  with its error and raises an alert ([docs/outbox-failures.md](docs/outbox-failures.md)).
 - **Two alerts that missed the first failure.** `increase()` compares samples, so it cannot see a failure counted before
   Prometheus first reads a new instance. The alert tests had always started the counter at 0, which hid it.
 - **A number that paid an order.** `"result": 0` was read as `SUCCEEDED`, because the JSON library turns a number into
@@ -178,7 +186,7 @@ Prometheus registry exports standard JVM and HTTP server measurements, plus the 
 `delivery_failed`, `dead_lettered` and `recovery_failed`. The gauge `orders.payment.conflicts.open` counts the conflicts
 nobody has resolved yet, `orders.payment.overdue` the orders waiting too long for a payment, and
 `orders.payment.events.missing` the lost payment events ([docs/missing-payment-events.md](docs/missing-payment-events.md)). Outbox metrics report pending event count, oldest pending event age, successful
-publishes, failed relay attempts, and rows removed by retention. They never tag a metric with a customer, order id or
+publishes, failed relay attempts, parked events ([docs/outbox-failures.md](docs/outbox-failures.md)), and rows removed by retention. They never tag a metric with a customer, order id or
 event id, so traffic cannot create unbounded time series. Integration tests also prove a dead-lettered payment can be
 replayed after its order becomes available; [docs/dead-letter-replay.md](docs/dead-letter-replay.md) is the procedure
 to inspect and replay dead-lettered events with a tool in the service's jar.
@@ -281,6 +289,10 @@ CI also runs every Friday at 23:15 UTC without a code change, so a broken depend
   be claimed so retries do not let later events overtake it. A crashed worker's claim becomes available after 30 seconds
   (`ORDERS_OUTBOX_CLAIM_LEASE_SECONDS`); `OutboxCrashRecoveryTest` proves the takeover and the duplicate with a real
   restart.
+- An outbox event Kafka refuses for good is parked, not dropped: its order's later events wait until a person fixes
+  and requeues it (by SQL or `OutboxEventStore.requeueParked`; there is no admin endpoint). Which errors count as
+  "for good" is a fixed list in `OrderOutboxRelay`; anything else is retried indefinitely and shows up as
+  `OrderOutboxStalled`.
 - Published outbox rows are removed in batches after 30 days by default. Set `ORDERS_OUTBOX_RETENTION_DAYS` to match
   the service's audit policy; archive events elsewhere if they must be retained longer. Pending rows are never removed.
 - One service. The event schemas are checked here, but nothing proves that the payment service keeps to them. My

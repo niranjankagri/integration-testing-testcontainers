@@ -198,3 +198,27 @@ tests:
       - eval_time: 18m
         alertname: PaymentRecoveryFailed
         exp_alerts: []
+
+  # Two instances report the same parked event (the gauge counts database rows): one alert at once, gone once the
+  # event is requeued and published.
+  - interval: 1m
+    input_series:
+      - series: 'orders_outbox_parked{job="order-service", instance="one:8080"}'
+        values: '0 0 1x5 0x5'
+      - series: 'orders_outbox_parked{job="order-service", instance="two:8080"}'
+        values: '0 0 1x5 0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OrderOutboxEventParked
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: OrderOutboxEventParked
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: An order event was parked because Kafka refuses it for good
+              description: Consumers never hear about that order, and its later events wait. Read last_error in outbox_events, fix the cause, then requeue it. See docs/outbox-failures.md.
+      - eval_time: 10m
+        alertname: OrderOutboxEventParked
+        exp_alerts: []
