@@ -210,7 +210,7 @@ Needs Java 21 or later and Docker Desktop.
 
 ```
 cd /d D:\Data\Work\portfolio-projects\integration-testing-testcontainers
-mvnw.cmd verify                       all 132 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
+mvnw.cmd verify                       all 139 tests (pulls postgres:18-alpine, apache/kafka-native:4.1.1 and Toxiproxy)
 mvnw.cmd test -Dtest=PaymentEventsTest
 mvnw.cmd verify -Pperformance         only the consumer throughput and rebalancing tests (a few minutes)
 mvnw.cmd spring-boot:test-run         the service with the same containers; GraphiQL at http://localhost:8080/graphiql

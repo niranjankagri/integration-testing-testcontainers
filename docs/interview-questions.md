@@ -23,7 +23,7 @@ Between unit tests (one class, no I/O) and end-to-end tests (the whole system, o
 service with its real dependencies: database, broker, cache. They find what unit tests cannot (SQL, mappings,
 serialization, configuration) and are much cheaper and more stable than end-to-end tests.
 
-**In the project:** 66 of the 132 tests run the order service against real containers; the other 66 are fast unit tests of its rules.
+**In the project:** 70 of the 139 tests run the order service against real containers; the other 69 are fast unit tests of its rules.
 
 ### Q2. Why should an SDET own integration tests?
 
@@ -75,7 +75,7 @@ Start containers once per run, not per test: one cached Spring context for all c
 images (Alpine, the native Kafka image). Avoid restarting the context with `@DirtiesContext` or different
 configurations.
 
-**In the project:** one `@IntegrationTest` annotation for most classes; 132 tests in about a minute and a half in CI.
+**In the project:** one `@IntegrationTest` annotation for most classes; 139 tests in about two minutes in CI.
 
 ### Q9. Why pin image versions?
 
